@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -39,8 +40,26 @@ def ensure_ssh(key_path: str, known_hosts_path: str, host: str, host_key: str) -
     if not os.path.exists(key_path):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "unraid-agent-userscripts", "-f", key_path],
                        check=True, timeout=30)
-    with open(known_hosts_path, "w", encoding="utf-8") as fh:
-        fh.write(f"{host} {host_key}\n")
+    expected = f"{host} {host_key}\n"
+    try:
+        with open(known_hosts_path, encoding="utf-8") as fh:
+            if fh.read() == expected:
+                return
+    except OSError:
+        pass
+    kh_dir = os.path.dirname(known_hosts_path) or "."
+    os.makedirs(kh_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=kh_dir, prefix=".known_hosts-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(expected)
+        os.replace(tmp, known_hosts_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def fetch_report(host: str, key_path: str, known_hosts_path: str, timeout: float = 60) -> dict:

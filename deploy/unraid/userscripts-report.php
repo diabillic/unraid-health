@@ -15,8 +15,17 @@
 // The space scan covers the one share in SPACE_CONF (also written by the installer): the path, then
 // "exclude=<top-level folder>" lines. It gives the size on disk and file count of each item inside each
 // top-level folder. A scan that couldn't read something is an error, never a smaller total.
+//
+// Appdata Backup (appdata.backup plugin) status, config metadata, cron schedule and latest run log are
+// included read-only in the default report when the plugin directory is present.
 
 const BASE = '/boot/config/plugins/user.scripts';
+const APPDATA_BACKUP_DIR = '/boot/config/plugins/appdata.backup';
+const APPDATA_BACKUP_TMP = '/tmp/appdata.backup';
+const MAX_AB_LOG = 2 << 20;  // read at most 2 MiB of the Appdata Backup log
+const MAX_AB_ERRORS = 100;
+const MAX_AB_WARNINGS = 50;
+const AB_TAIL_LINES = 25;
 const DOWNLOADS_CONF = '/boot/config/unraid-agent/downloads.conf';
 const SPACE_CONF = '/boot/config/unraid-agent/space.conf';
 const SPACE_SECONDS = 540;   // give up on a space scan after this long
@@ -37,7 +46,21 @@ function stamp(string $line): ?int {
 }
 
 function clip(string $line): string {
-  return substr(rtrim($line, "\r\n"), 0, MAX_LINE);
+  $s = rtrim($line, "\r\n");
+  if (function_exists('mb_substr')) {
+    return mb_substr($s, 0, MAX_LINE, 'UTF-8');
+  }
+  if (strlen($s) <= MAX_LINE) return $s;
+  $out = substr($s, 0, MAX_LINE);
+  $len = strlen($out);
+  $i = $len - 1;
+  while ($i >= 0 && (ord($out[$i]) & 0xC0) === 0x80) $i--;
+  if ($i >= 0) {
+    $b = ord($out[$i]);
+    $need = ($b & 0x80) === 0 ? 1 : (($b & 0xE0) === 0xC0 ? 2 : (($b & 0xF0) === 0xE0 ? 3 : (($b & 0xF8) === 0xF0 ? 4 : 1)));
+    if ($i + $need > $len) $out = substr($out, 0, $i);
+  }
+  return $out;
 }
 
 function last_run(string $log): ?array {
@@ -251,6 +274,238 @@ function space(): array {
   return $out;
 }
 
+function appdata_backup_log(string $path, string $source): ?array {
+  $size = @filesize($path);
+  if ($size === false || $size <= 0) return null;
+  $fh = @fopen($path, 'rb');
+  if (!$fh) return null;
+
+  $parsed = [
+    'started' => null,
+    'started_at' => null,
+    'finished' => null,
+    'finished_at' => null,
+    'done' => false,
+    'log_source' => $source,
+    'truncated' => false,
+    'containers_selected' => [],
+    'containers_backed_up' => [],
+    'flash_backup' => null,
+    'checksums' => null,
+    'retention' => null,
+    'errors' => [],
+    'errors_total' => 0,
+    'warnings' => [],
+    'warnings_total' => 0,
+    'tail' => [],
+  ];
+
+  if ($size > MAX_AB_LOG) {
+    $parsed['truncated'] = true;
+    fseek($fh, $size - MAX_AB_LOG);
+    fgets($fh);  // skip partial line
+  }
+
+  $backed = [];
+  $tail = [];
+  while (($raw = fgets($fh)) !== false) {
+    $trimmed = trim($raw);
+    if ($trimmed === '') continue;
+    $tail[] = clip($raw);
+    if (count($tail) > AB_TAIL_LINES) array_shift($tail);
+
+    if (!preg_match('/^\[(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})\]\[([^\]]+)\]\[([^\]]+)\]\s*(.*)$/', $trimmed, $m)) {
+      continue;
+    }
+    $ts_str = $m[1];
+    $level = trim($m[2]);
+    $src = trim($m[3]);
+    $msg = trim($m[4]);
+    $dt = DateTime::createFromFormat('d.m.Y H:i:s', $ts_str);
+    $ts = $dt ? $dt->getTimestamp() : null;
+
+    if ($parsed['started'] === null) {
+      $parsed['started'] = $ts_str;
+      $parsed['started_at'] = $ts;
+    }
+
+    if ($src === 'Main' && strpos($msg, 'DONE!') === 0) {
+      $parsed['done'] = true;
+      $parsed['finished'] = $ts_str;
+      $parsed['finished_at'] = $ts;
+    }
+
+    if (preg_match('/^Selected containers:\s*(.+)$/i', $msg, $cm)) {
+      $list = array_values(array_filter(array_map('trim', explode(',', $cm[1])), fn($v) => $v !== ''));
+      $parsed['containers_selected'] = $list;
+    } elseif (preg_match('/Archive created\s*\(([^,)]+),\s*took\s+([^)]+)\)/i', $msg, $am)) {
+      if (!isset($backed[$src])) {
+        $backed[$src] = ['name' => $src, 'size' => null, 'archive_time' => null, 'verified' => false, 'verify_time' => null];
+      }
+      $backed[$src]['size'] = trim($am[1]);
+      $backed[$src]['archive_time'] = trim($am[2]);
+    } elseif (preg_match('/Verified\s*\(\s*took\s+([^)]+)\)/i', $msg, $vm)) {
+      if (!isset($backed[$src])) {
+        $backed[$src] = ['name' => $src, 'size' => null, 'archive_time' => null, 'verified' => false, 'verify_time' => null];
+      }
+      $backed[$src]['verified'] = true;
+      $backed[$src]['verify_time'] = trim($vm[1]);
+    } elseif (stripos($msg, 'Flash backup created!') !== false) {
+      $parsed['flash_backup'] = 'ok';
+    } elseif (preg_match('/^(Checksums written for .+)$/i', $msg, $km)) {
+      $parsed['checksums'] = clip($km[1]);
+    } elseif (preg_match('/^(Retention:\s*.+)$/i', $msg, $rm)) {
+      $parsed['retention'] = clip($rm[1]);
+    }
+
+    if (strpos($level, '❌') !== false || preg_match('/^err/i', $level)) {
+      $parsed['errors_total']++;
+      if (count($parsed['errors']) < MAX_AB_ERRORS) {
+        $parsed['errors'][] = ['time' => $ts_str, 'source' => $src, 'message' => clip($msg)];
+      }
+      if (stripos($msg, 'flash backup') !== false || strcasecmp($src, 'flash') === 0) {
+        $parsed['flash_backup'] = 'failed';
+      }
+    } elseif (strpos($level, '⚠️') !== false || strpos($level, '⚠') !== false || preg_match('/^warn/i', $level)) {
+      $parsed['warnings_total']++;
+      if (count($parsed['warnings']) < MAX_AB_WARNINGS) {
+        $parsed['warnings'][] = ['time' => $ts_str, 'source' => $src, 'message' => clip($msg)];
+      }
+    }
+  }
+  fclose($fh);
+  $parsed['containers_backed_up'] = array_values($backed);
+  $parsed['tail'] = $tail;
+  return $parsed;
+}
+
+function appdata_backup(): array {
+  if (!is_dir(APPDATA_BACKUP_DIR)) return ['installed' => false];
+
+  $running = null;
+  $lock = APPDATA_BACKUP_TMP . '/lock';
+  if (is_file($lock)) {
+    $fh = @fopen($lock, 'rb');
+    if ($fh) {
+      if (!@flock($fh, LOCK_SH | LOCK_NB)) {
+        $running = [
+          'active' => true,
+          'since' => @filemtime(APPDATA_BACKUP_TMP . '/ab.log') ?: @filemtime($lock) ?: null,
+        ];
+      } else {
+        @flock($fh, LOCK_UN);
+      }
+      fclose($fh);
+    }
+  }
+
+  $status = null;
+  $status_raw = json_decode((string)@file_get_contents(APPDATA_BACKUP_DIR . '/status.json'), true);
+  if (is_array($status_raw)) {
+    $sets = [];
+    if (is_array($status_raw['sets'] ?? null)) {
+      foreach ($status_raw['sets'] as $entry) {
+        if (!is_array($entry)) continue;
+        $sets[] = [
+          'date' => $entry['date'] ?? null,
+          'state' => $entry['state'] ?? null,
+          'size' => $entry['size'] ?? null,
+        ];
+      }
+    }
+    $status = [
+      'recorded' => $status_raw['recorded'] ?? null,
+      'destination' => $status_raw['destination'] ?? null,
+      'duration' => $status_raw['duration'] ?? null,
+      'sets' => $sets,
+    ];
+  }
+
+  $config = [];
+  $cfg_keys = [
+    'backupFrequency', 'backupFrequencyHour', 'backupFrequencyMinute', 'destination',
+    'deleteBackupsOlderThan', 'keepMinBackups', 'flashBackup', 'backupMethod', 'compression',
+  ];
+  $cfg_raw = json_decode((string)@file_get_contents(APPDATA_BACKUP_DIR . '/config.json'), true);
+  if (is_array($cfg_raw)) {
+    foreach ($cfg_keys as $k) {
+      if (array_key_exists($k, $cfg_raw)) $config[$k] = $cfg_raw[$k];
+    }
+  }
+
+  $cron = null;
+  foreach (@file(APPDATA_BACKUP_DIR . '/appdata_backup.cron', FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+    $line = trim($line);
+    if ($line === '' || $line[0] === '#') continue;
+    if (preg_match('/^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)(?:\s+|$)/', $line, $m)) {
+      $cron = $m[1];
+      break;
+    }
+  }
+
+  $latest_date = null;
+  $latest_state = null;
+  $latest_ts = null;
+  if (is_array($status['sets'] ?? null)) {
+    foreach ($status['sets'] as $entry) {
+      $d = $entry['date'] ?? null;
+      if (is_string($d) && preg_match('/^\d{8}_\d{6}$/', $d)) {
+        if ($latest_date === null || $d > $latest_date) {
+          $latest_date = $d;
+          $latest_state = is_string($entry['state'] ?? null) ? strtolower($entry['state']) : null;
+        }
+      }
+    }
+    if ($latest_date !== null) {
+      $dt = DateTime::createFromFormat('Ymd_His', $latest_date);
+      $latest_ts = $dt ? $dt->getTimestamp() : null;
+    }
+  }
+
+  $set_log = null;
+  $dest = is_string($status['destination'] ?? null) && $status['destination'] !== ''
+    ? $status['destination']
+    : (is_string($config['destination'] ?? null) && $config['destination'] !== '' ? $config['destination'] : null);
+  $real_dest = $dest !== null ? realpath($dest) : false;
+  if ($real_dest !== false && $latest_date !== null) {
+    $candidates = $latest_state === 'failed'
+      ? ["$real_dest/ab_{$latest_date}-failed/backup.log", "$real_dest/ab_{$latest_date}/backup.log"]
+      : ["$real_dest/ab_{$latest_date}/backup.log", "$real_dest/ab_{$latest_date}-failed/backup.log"];
+    foreach ($candidates as $cand) {
+      if (is_link($cand)) continue;
+      $real_log = realpath($cand);
+      if ($real_log === false || strpos($real_log, $real_dest . '/') !== 0) continue;
+      if (is_file($real_log) && is_readable($real_log) && (@filesize($real_log) ?: 0) > 0) {
+        $set_log = $real_log;
+        break;
+      }
+    }
+  }
+
+  $log = null;
+  $tmp_log = APPDATA_BACKUP_TMP . '/ab.log';
+  if (is_file($tmp_log) && is_readable($tmp_log) && (@filesize($tmp_log) ?: 0) > 0) {
+    $tmp_parsed = appdata_backup_log($tmp_log, 'tmp');
+    $tmp_ts = $tmp_parsed['started_at'] ?? (@filemtime($tmp_log) ?: null);
+    if ($latest_ts !== null && $tmp_ts !== null && ($latest_ts - $tmp_ts) > 1800 && $set_log !== null) {
+      $log = appdata_backup_log($set_log, 'set');
+    } else {
+      $log = $tmp_parsed;
+    }
+  } elseif ($set_log !== null) {
+    $log = appdata_backup_log($set_log, 'set');
+  }
+
+  return [
+    'installed' => true,
+    'running' => $running,
+    'status' => $status,
+    'config' => (object)$config,
+    'cron' => $cron,
+    'log' => $log,
+  ];
+}
+
 // The agent's command: "report" (default), "space", or "delete <base64url of {"root": ..., "path": ...}>".
 $command = trim((string)getenv('SSH_ORIGINAL_COMMAND'));
 if (preg_match('/^delete ([A-Za-z0-9_-]+={0,2})$/', $command, $m)) {
@@ -296,4 +551,5 @@ foreach (glob(BASE . '/scripts/*', GLOB_ONLYDIR) as $dir) {
   $out['scripts'][] = $s;
 }
 $out['downloads'] = downloads();
+$out['appdata_backup'] = appdata_backup();
 echo json_encode($out, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";

@@ -169,7 +169,7 @@ def test_unreachable_report_keeps_open_alerts(tmp_path, monkeypatch):
     monkeypatch.setattr(u, "fetch_report", refuse)
     checks = Checks(HealthyMCP(), State(c.state_path), c, datetime.fromtimestamp(NOW, TZ))
     found = checks.user_scripts()
-    assert keys(found) == {"userscripts:unreachable"} and checks.unchecked == ["uscript:", "downloads:"]
+    assert keys(found) == {"userscripts:unreachable"} and checks.unchecked == ["uscript:", "downloads:", "appdata_backup:"]
 
 
 def test_check_runs_only_when_configured(tmp_path, monkeypatch):
@@ -202,3 +202,30 @@ def test_delete_item_encodes_args(monkeypatch):
     assert verb == "delete" and re.fullmatch(r"[A-Za-z0-9_-]+=*", token)
     assert json.loads(base64.urlsafe_b64decode(token)) == {"root": "/r", "path": "torrents/Pokemon Pokopia Switch 2 (working).nup"}
     assert seen["cmd"][-3] == "root@unraid"
+
+
+def test_ensure_ssh_skips_unchanged_and_replaces_atomically(tmp_path, monkeypatch):
+    key = tmp_path / "key"
+    key.write_text("dummy", encoding="utf-8")
+    kh = tmp_path / "key.known_hosts"
+    replaces = []
+    real_replace = u.os.replace
+
+    def spy_replace(src, dst):
+        replaces.append((src, dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(u.os, "replace", spy_replace)
+    u.ensure_ssh(str(key), str(kh), "unraid", "ssh-ed25519 AAAA")
+    assert kh.read_text(encoding="utf-8") == "unraid ssh-ed25519 AAAA\n"
+    assert len(replaces) == 1
+
+    # Calling again with identical host/key skips rewriting
+    u.ensure_ssh(str(key), str(kh), "unraid", "ssh-ed25519 AAAA")
+    assert len(replaces) == 1
+
+    # Updated key replaces atomically
+    u.ensure_ssh(str(key), str(kh), "unraid", "ssh-ed25519 BBBB")
+    assert kh.read_text(encoding="utf-8") == "unraid ssh-ed25519 BBBB\n"
+    assert len(replaces) == 2
+

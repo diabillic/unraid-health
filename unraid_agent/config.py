@@ -185,6 +185,9 @@ class Config:
     downloads_ignore: list[str] = field(default_factory=list)  # regex over "<category>/<item>" paths
     downloads_report_hour: int = 8  # daily summary of the download folders, local time; -1 = off
     space_report_hour: int = 8  # daily report of what changed on the share in space.conf, local time; -1 = off
+    appdata_backup_report_hour: int = 8  # daily Appdata Backup details summary, local time; -1 = off
+    appdata_backup_grace_minutes: int = 60  # how late a scheduled Appdata Backup may start before counting as missed
+    appdata_backup_max_runtime_hours: float = 3.0  # warn if an Appdata Backup runs longer than this
     downloads_delete: bool = False  # delete stale items nothing tracks (else report "would delete")
     arr_buses: dict[str, str] = field(default_factory=dict)  # arr agent name (Hermes prefix) -> bus URL
     qbit_url: str = ""  # qBittorrent Web UI; empty = torrents can't be told apart, so nothing is deleted
@@ -241,6 +244,9 @@ class Config:
         space_hour = _int("SPACE_REPORT_HOUR", 8)
         if not -1 <= space_hour <= 23:
             raise SystemExit("SPACE_REPORT_HOUR must be 0 to 23, or -1 for off")
+        ab_hour = _int("APPDATA_BACKUP_REPORT_HOUR", 8)
+        if not -1 <= ab_hour <= 23:
+            raise SystemExit("APPDATA_BACKUP_REPORT_HOUR must be 0 to 23, or -1 for off")
         return cls(
             mcp_url=url,
             mcp_api_key=key,
@@ -291,6 +297,9 @@ class Config:
             downloads_ignore=_regex("DOWNLOADS_IGNORE"),
             downloads_report_hour=report_hour,
             space_report_hour=space_hour,
+            appdata_backup_report_hour=ab_hour,
+            appdata_backup_grace_minutes=max(1, _int("APPDATA_BACKUP_GRACE_MINUTES", 60)),
+            appdata_backup_max_runtime_hours=_float("APPDATA_BACKUP_MAX_RUNTIME_HOURS", 3.0),
             downloads_delete=_bool("DOWNLOADS_DELETE", False),
             arr_buses=_arr_buses("ARR_BUSES"),
             qbit_url=os.environ.get("QBIT_URL", "").strip(),

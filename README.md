@@ -27,6 +27,7 @@ using **read-only** tools. It never changes the server.
 | Plugins | update available (once per version) | no |
 | User Scripts (via SSH, `USERSCRIPTS_HOST`) | a run logged error lines (once per run); a run started but its process is gone without "Script Finished" (killed, OOM); still running after `USERSCRIPTS_MAX_RUNTIME_HOURS`; a scheduled run didn't start within `USERSCRIPTS_GRACE_MINUTES`; a schedule points at a deleted script. See [User Scripts](#user-scripts) | no |
 | Downloads (same SSH report) | an item in a download folder unchanged for `DOWNLOADS_STALE_DAYS` (7): deleted if nothing tracks it (`DOWNLOADS_DELETE`), asked about through the assistant if an arr queues it, left alone if qBittorrent holds it; a configured folder that doesn't exist. See [Downloads](#downloads) | no |
+| Appdata Backup (same SSH report) | backup failed/incomplete or logged any `[❌]` error (including container auto-update failures); aborted before `DONE!`; running longer than `APPDATA_BACKUP_MAX_RUNTIME_HOURS` (3 h); missed its cron schedule past `APPDATA_BACKUP_GRACE_MINUTES` (60 min). Also sends a daily summary at `APPDATA_BACKUP_REPORT_HOUR` (8) and exposes `agent_appdata_backup` on the agent bus | failures & aborts |
 
 **Notifications:** one digest per cycle. New issues are sent immediately and repeated every
 `RENOTIFY_HOURS` while they persist. One-off items (forwarded notices, syslog batches, plugin
@@ -296,6 +297,7 @@ required value is missing. Every setting is also documented in `.env.example`.
 | `USERSCRIPTS_IGNORE_LINES`, `USERSCRIPTS_EXTRA_ERRORS` | optional | One regex each: log lines that are never errors / extra error patterns. |
 | `DOWNLOADS_STALE_DAYS`, `DOWNLOADS_IGNORE` | optional | [Downloads](#downloads): days before an item is stale (7, 0 = off); one regex of item paths to skip. |
 | `DOWNLOADS_REPORT_HOUR` | optional | [Downloads](#downloads): hour of the daily summary (8, local time; -1 = off). |
+| `APPDATA_BACKUP_REPORT_HOUR`, `APPDATA_BACKUP_GRACE_MINUTES`, `APPDATA_BACKUP_MAX_RUNTIME_HOURS` | optional | Appdata Backup: daily summary hour (8, local time; -1 = off), missed-run grace (60 min), stuck runtime limit (3 h). |
 | `DOWNLOADS_DELETE`, `ARR_BUSES`, `QBIT_URL`, `QBIT_USERNAME`, `QBIT_PASSWORD`, `ASSISTANT_URL`, `ASSISTANT_USER_ID` | optional | [Downloads](#downloads): delete untracked stale items; where the arr queues and qBittorrent are read; who asks you about arr-tracked items. |
 | thresholds, `NOTIFICATION_LEVELS`, `TEMP_SENSORS`, `TEMP_GRACE_MINUTES`, `CPU_TEMP_WARN`, `CPU_TEMP_CRIT`, `DOCKER_UPDATES`, `SMART_UNKNOWN_CYCLES`, `INTERVAL_MINUTES`, `RENOTIFY_HOURS`, `OPENCODE_MODEL`, `USERSCRIPTS_GRACE_MINUTES`, `USERSCRIPTS_MAX_RUNTIME_HOURS` | optional | Overrides; see `.env.example` for defaults. |
 

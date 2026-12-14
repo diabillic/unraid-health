@@ -21,7 +21,7 @@ from .findings import Finding
 from .graphql import GraphQLError, UnraidGraphQL
 from .mcp import MCPClient, MCPError, ToolError
 from .state import State
-from . import cleanup, downloads, tracking, userscripts
+from . import appdata_backup, cleanup, downloads, tracking, userscripts
 
 log = logging.getLogger(__name__)
 
@@ -538,11 +538,11 @@ class Checks:
             report = userscripts.fetch_report(self.cfg.userscripts_host, key, key + ".known_hosts")
         except (userscripts.ReportError, OSError, subprocess.SubprocessError) as exc:
             log.warning("User Scripts report unavailable: %s", exc)
-            self.unchecked += [userscripts.PREFIX, downloads.PREFIX]
+            self.unchecked += [userscripts.PREFIX, downloads.PREFIX, appdata_backup.PREFIX]
             return [Finding("userscripts:unreachable", f"Can't read the User Scripts and downloads status from Unraid over SSH: "
                             f"{str(exc).rstrip('.')}. If the key isn't installed yet, run deploy/install-userscripts-access.sh.")]
         self.report = report
-        out = userscripts.check(report, self.cfg) + downloads.check(report, self.cfg)
+        out = userscripts.check(report, self.cfg) + downloads.check(report, self.cfg) + appdata_backup.check(report, self.cfg)
         items = downloads.stale(report, self.cfg)
         if items:
             def delete(root: str, path: str) -> dict:

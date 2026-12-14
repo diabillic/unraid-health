@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import health
-from .bus import Approvals, BusTool, Runtime, serve_mcp
+from .bus import Approvals, BusTool, Runtime, schema, serve_mcp
 from .checks import Checks
 from .config import Config
 from .escalate import READ_ONLY_TOOLS, VM_TOOLS, agent_tools, escalate
@@ -22,7 +22,7 @@ from .graphql import UnraidGraphQL
 from .mcp import MCPClient, MCPError
 from .notify import Notifier
 from .state import State
-from . import space, summary, updates, userscripts
+from . import appdata_backup, space, summary, updates, userscripts
 
 log = logging.getLogger("unraid_agent")
 
@@ -63,6 +63,21 @@ def bus_tools(cfg: Config, runtime: Runtime) -> list[BusTool]:
         for name, (spec, fn) in agent_tools(gql, cfg).items():
             fn_spec = spec["function"]
             tools.append(BusTool(name, fn_spec["description"], fn_spec["parameters"], fn))
+    if cfg.userscripts_enabled:
+        def fetch_appdata_backup() -> dict:
+            key = cfg.userscripts_key_path
+            hosts = key + ".known_hosts"
+            userscripts.ensure_ssh(key, hosts, cfg.userscripts_host, cfg.userscripts_host_key)
+            report = userscripts.fetch_report(cfg.userscripts_host, key, hosts)
+            return appdata_backup.details_payload(report, cfg)
+
+        tools.append(BusTool(
+            "agent_appdata_backup",
+            "Details of Unraid's nightly Appdata Backup plugin run: status, size, duration, backed-up containers, "
+            "flash backup, retention, and any errors.",
+            schema(),
+            fetch_appdata_backup,
+        ))
     return tools
 
 
@@ -86,6 +101,10 @@ def run_cycle(cfg: Config, mcp: MCPClient, state: State, notifier: Notifier, run
         summary.run(checks.report, findings, state, cfg, notifier.outbox, time.time())
     except Exception:
         log.exception("Downloads summary failed")
+    try:  # nightly Appdata Backup details summary
+        appdata_backup.run(checks.report, state, cfg, notifier.outbox, time.time())
+    except Exception:
+        log.exception("Appdata backup summary failed")
     try:  # and so is the daily report of what changed on the share
         space.run(state, cfg, notifier.outbox, time.time())
     except Exception:
