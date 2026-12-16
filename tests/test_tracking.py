@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 from unittest import mock
 
-from unraid_agent import tracking as t
-from unraid_agent.mcp import ToolError
+from unraid import tracking as t
+from unraid.mcp import ToolError
 
 
 def cfg(**kw):

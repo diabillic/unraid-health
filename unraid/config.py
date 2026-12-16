@@ -134,7 +134,7 @@ class Config:
     unraid_api_key: str = ""
 
     interval_minutes: int = 10
-    state_path: str = "/var/lib/unraid-agent/state.json"
+    state_path: str = "/var/lib/unraid/state.json"
     notify_urls: list[str] = field(default_factory=list)
     renotify_hours: int = 12
 
@@ -174,7 +174,7 @@ class Config:
     # User Scripts plugin, read over SSH through deploy/unraid/userscripts-report.php (empty host = off)
     userscripts_host: str = ""
     userscripts_host_key: str = ""  # Unraid's SSH host key, e.g. "ssh-ed25519 AAAA..."
-    userscripts_key_path: str = "/var/lib/unraid-agent/userscripts_ed25519"
+    userscripts_key_path: str = "/var/lib/unraid/userscripts_ed25519"
     userscripts_error_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_USERSCRIPT_ERRORS))
     userscripts_ignore_patterns: list[str] = field(default_factory=list)  # log lines that aren't errors
     userscripts_ignore: list[str] = field(default_factory=list)  # script names never to report
@@ -255,7 +255,7 @@ class Config:
             unraid_graphql_url=os.environ.get("UNRAID_GRAPHQL_URL", "").strip(),
             unraid_api_key=os.environ.get("UNRAID_API_KEY", "").strip(),
             interval_minutes=_int("INTERVAL_MINUTES", 10),
-            state_path=os.environ.get("STATE_PATH", "/var/lib/unraid-agent/state.json"),
+            state_path=os.environ.get("STATE_PATH", "/var/lib/unraid/state.json"),
             notify_urls=_list("NOTIFY_URLS"),
             renotify_hours=_int("RENOTIFY_HOURS", 12),
             disk_temp_warn=_int("DISK_TEMP_WARN", 50),
@@ -287,7 +287,7 @@ class Config:
             vm_ignore=_list("VM_IGNORE"),
             userscripts_host=os.environ.get("USERSCRIPTS_HOST", "").strip(),
             userscripts_host_key=os.environ.get("USERSCRIPTS_HOST_KEY", "").strip(),
-            userscripts_key_path=os.environ.get("USERSCRIPTS_KEY_PATH", "").strip() or "/var/lib/unraid-agent/userscripts_ed25519",
+            userscripts_key_path=os.environ.get("USERSCRIPTS_KEY_PATH", "").strip() or "/var/lib/unraid/userscripts_ed25519",
             userscripts_error_patterns=list(DEFAULT_USERSCRIPT_ERRORS) + _regex("USERSCRIPTS_EXTRA_ERRORS"),
             userscripts_ignore_patterns=_regex("USERSCRIPTS_IGNORE_LINES"),
             userscripts_ignore=_list("USERSCRIPTS_IGNORE"),

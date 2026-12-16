@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Installed as /usr/local/sbin/unraid-agent-install in the agent LXC; run by `deploy` via sudo.
-# Promotes /home/deploy/staging into /opt/unraid-agent, restarts the service, and rolls
+# Installed as /usr/local/sbin/unraid-install in the agent LXC; run by `deploy` via sudo.
+# Promotes /home/deploy/staging into /opt/unraid, restarts the service, and rolls
 # back to the previous release if the service doesn't stay up.
 set -euo pipefail
 
 STAGE=/home/deploy/staging
-ROOT=/opt/unraid-agent
-UNIT=/etc/systemd/system/unraid-agent.service
+ROOT=/opt/unraid
+UNIT=/etc/systemd/system/unraid.service
 
-[[ -d "$STAGE/unraid_agent" && -f "$STAGE/requirements.txt" && -f "$STAGE/agent.env" ]] \
+[[ -d "$STAGE/unraid" && -f "$STAGE/requirements.txt" && -f "$STAGE/agent.env" ]] \
   || { echo "staging is incomplete" >&2; exit 1; }
 
 # Config: root-owned, readable by the service account only.
-install -m 640 -o root -g unraid-agent "$STAGE/agent.env" /etc/unraid-agent/agent.env
+install -m 640 -o root -g unraid "$STAGE/agent.env" /etc/unraid/agent.env
 
 # Rebuild the venv only when requirements change.
 req_hash=$(sha256sum "$STAGE/requirements.txt" | cut -d' ' -f1)
@@ -28,7 +28,7 @@ fi
 
 rm -rf "$ROOT/app.new"
 install -d "$ROOT/app.new"
-cp -r "$STAGE/unraid_agent" "$STAGE/requirements.txt" "$ROOT/app.new/"
+cp -r "$STAGE/unraid" "$STAGE/requirements.txt" "$ROOT/app.new/"
 [[ -f "$STAGE/REVISION" ]] && cp "$STAGE/REVISION" "$ROOT/app.new/"
 # Normalise modes: staged files can arrive owner-only; the service account must read them.
 chown -R root:root "$ROOT/app.new"
@@ -44,13 +44,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=unraid-agent
-Group=unraid-agent
-Environment=STATE_PATH=/var/lib/unraid-agent/state.json
-EnvironmentFile=/etc/unraid-agent/agent.env
-WorkingDirectory=/opt/unraid-agent/app
-ExecStart=/opt/unraid-agent/venv/bin/python -m unraid_agent
-StateDirectory=unraid-agent
+User=unraid
+Group=unraid
+Environment=STATE_PATH=/var/lib/unraid/state.json
+EnvironmentFile=/etc/unraid/agent.env
+WorkingDirectory=/opt/unraid/app
+ExecStart=/opt/unraid/venv/bin/python -m unraid
+StateDirectory=unraid
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=yes
@@ -60,22 +60,22 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable unraid-agent >/dev/null 2>&1
-systemctl restart unraid-agent
+systemctl enable unraid >/dev/null 2>&1
+systemctl restart unraid
 
 # Healthy = still active after 20s (config errors exit immediately; first cycle runs right away).
 sleep 20
-if systemctl is-active --quiet unraid-agent; then
-  echo "unraid-agent running $(cat "$ROOT/app/REVISION" 2>/dev/null || echo '')"
-  journalctl -u unraid-agent -n 15 --no-pager -o cat --since "-25s"
+if systemctl is-active --quiet unraid; then
+  echo "unraid running $(cat "$ROOT/app/REVISION" 2>/dev/null || echo '')"
+  journalctl -u unraid -n 15 --no-pager -o cat --since "-25s"
   exit 0
 fi
 
-echo "unraid-agent failed to start; rolling back" >&2
-journalctl -u unraid-agent -n 40 --no-pager -o cat >&2
+echo "unraid failed to start; rolling back" >&2
+journalctl -u unraid -n 40 --no-pager -o cat >&2
 if [[ -d "$ROOT/app.prev" ]]; then
   rm -rf "$ROOT/app.failed"; mv "$ROOT/app" "$ROOT/app.failed"; mv "$ROOT/app.prev" "$ROOT/app"
   [[ -d "$ROOT/venv.prev" ]] && { rm -rf "$ROOT/venv"; mv "$ROOT/venv.prev" "$ROOT/venv"; }
-  systemctl restart unraid-agent
+  systemctl restart unraid
 fi
 exit 1

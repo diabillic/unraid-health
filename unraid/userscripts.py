@@ -38,7 +38,7 @@ def ensure_ssh(key_path: str, known_hosts_path: str, host: str, host_key: str) -
     """The agent's key is made here, once, and never leaves its volume."""
     os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
     if not os.path.exists(key_path):
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "unraid-agent-userscripts", "-f", key_path],
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "unraid-userscripts", "-f", key_path],
                        check=True, timeout=30)
     expected = f"{host} {host_key}\n"
     try:

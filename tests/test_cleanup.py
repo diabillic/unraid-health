@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 
-from unraid_agent import cleanup
-from unraid_agent.downloads import Stale
-from unraid_agent.state import State
-from unraid_agent.tracking import Tracking
+from unraid import cleanup
+from unraid.downloads import Stale
+from unraid.state import State
+from unraid.tracking import Tracking
 
 DAY = 86400
 NOW = 1_800_000_000

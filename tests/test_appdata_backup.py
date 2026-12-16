@@ -5,13 +5,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from unraid_agent import __main__ as main
-from unraid_agent import appdata_backup as ab
-from unraid_agent import userscripts
-from unraid_agent.bus import Runtime
-from unraid_agent.checks import Checks
-from unraid_agent.config import Config
-from unraid_agent.state import State
+from unraid import __main__ as main
+from unraid import appdata_backup as ab
+from unraid import userscripts
+from unraid.bus import Runtime
+from unraid.checks import Checks
+from unraid.config import Config
+from unraid.state import State
 
 NY = ZoneInfo("America/New_York")
 GB = 1 << 30

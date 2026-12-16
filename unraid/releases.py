@@ -48,7 +48,7 @@ class GitHub:
 
     def __init__(self, token: str = "", timeout: float = 20.0):
         self.http = requests.Session()
-        self.http.headers.update({"Accept": "application/vnd.github+json", "User-Agent": "unraid-health-agent",
+        self.http.headers.update({"Accept": "application/vnd.github+json", "User-Agent": "unraid-health",
                                   "X-GitHub-Api-Version": "2022-11-28"})
         if token:
             self.http.headers["Authorization"] = f"Bearer {token}"

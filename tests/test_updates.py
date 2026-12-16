@@ -1,8 +1,8 @@
-from unraid_agent import updates
-from unraid_agent.config import Config
-from unraid_agent.releases import (GitHubError, Notes, base_image_change, image_repo, labels_fit, notes_for,
+from unraid import updates
+from unraid.config import Config
+from unraid.releases import (GitHubError, Notes, base_image_change, image_repo, labels_fit, notes_for,
                                    package_changes, select_releases, source_of)
-from unraid_agent.state import State
+from unraid.state import State
 
 T0 = 1_795_800_000.0
 
@@ -374,7 +374,7 @@ def test_notes_for_rejects_path_traversal_oci_labels():
 
 
 def test_valid_repo_and_rev_rejects_unsafe_characters():
-    from unraid_agent.releases import _valid_repo, _valid_rev
+    from unraid.releases import _valid_repo, _valid_rev
 
     assert _valid_repo("hotio/seerr") == "hotio/seerr"
     assert _valid_repo("pi-hole/docker-pi-hole") == "pi-hole/docker-pi-hole"

@@ -4,13 +4,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from unraid_agent.checks import Checks
-from unraid_agent.config import Config
-from unraid_agent.escalate import read_only_tools, run_agent
-from unraid_agent.findings import Finding
-from unraid_agent.mcp import MCPClient, MCPError, ToolError
-from unraid_agent.notify import Notifier
-from unraid_agent.state import State
+from unraid.checks import Checks
+from unraid.config import Config
+from unraid.escalate import read_only_tools, run_agent
+from unraid.findings import Finding
+from unraid.mcp import MCPClient, MCPError, ToolError
+from unraid.notify import Notifier
+from unraid.state import State
 
 NOW = datetime(2026, 10, 23, 12, 0, tzinfo=timezone.utc)
 HEALTHY = {
@@ -342,7 +342,7 @@ def test_docker_sizes_and_growth(tmp_path):
 
 
 def test_smart_status(tmp_path):
-    from unraid_agent.graphql import GraphQLError
+    from unraid.graphql import GraphQLError
     c = cfg(tmp_path)
     st = State(c.state_path)
     sdd = {"device": "/dev/sdd", "vendor": "Seagate", "name": "ST00000NT001-TEST", "serialNum": "ZXTEST01",
@@ -371,7 +371,7 @@ def test_smart_status(tmp_path):
 
 
 def test_pool_disks_from_graphql(tmp_path):
-    from unraid_agent.graphql import GraphQLError
+    from unraid.graphql import GraphQLError
     c = cfg(tmp_path)
     mcp = FakeMCP(unraid_disk_list=[])
     pools = [{"name": "cache", "status": "DISK_OK", "temp": 41, "fsSize": "1000", "fsUsed": "955", "numErrors": 0},
@@ -413,7 +413,7 @@ def test_no_disks_hint_mentions_pool_settings(tmp_path):
 
 
 def test_graphql_client_errors():
-    from unraid_agent.graphql import GraphQLError, UnraidGraphQL
+    from unraid.graphql import GraphQLError, UnraidGraphQL
     g = UnraidGraphQL("http://unraid:88/graphql", "k")
     g.http.post = lambda *a, **k: FakeResp(body={"errors": [{"message": "Invalid CSRF token"}], "data": None})
     with pytest.raises(GraphQLError, match="CSRF"):
@@ -517,7 +517,7 @@ def test_undelivered_digest_is_retried(tmp_path):
 
 
 def test_unraid_api_outage_doesnt_clear_its_alerts(tmp_path):
-    from unraid_agent.graphql import GraphQLError
+    from unraid.graphql import GraphQLError
     c = cfg(tmp_path, smart_unknown_cycles=1)
     st = State(c.state_path)
     n = Notifier([], 12, st)
@@ -576,7 +576,7 @@ def test_agent_loop_calls_only_allowed_tools(tmp_path):
 
 
 def test_agent_tools_give_the_model_pool_smart_temps_and_sizes(tmp_path):
-    from unraid_agent.escalate import AGENT_TOOLS_PROMPT, agent_tools
+    from unraid.escalate import AGENT_TOOLS_PROMPT, agent_tools
     gql = FakeGQL(
         pools=[{"name": "default_pool_zfs", "device": "sdd", "status": "DISK_OK", "fsType": "zfs", "temp": 32,
                 "fsSize": "1000", "fsUsed": "612", "warning": 85, "critical": None, "numErrors": 0}],
@@ -651,8 +651,8 @@ def test_mcp_client_unauthorized():
 # --- agent bus (MCP endpoint for the Discord bot) ---
 
 def test_bus_tools_gate_unraidclaw_actions(tmp_path, monkeypatch):
-    from unraid_agent import __main__ as main_mod
-    from unraid_agent.bus import Runtime
+    from unraid import __main__ as main_mod
+    from unraid.bus import Runtime
     listed = [
         {"name": "unraid_docker_list", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}},
         {"name": "unraid_vm_list", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}},
@@ -699,7 +699,7 @@ def test_deploy_renders_every_setting_it_is_given():
 
 
 def test_health_fails_when_a_loop_is_overdue_or_an_endpoint_is_down(tmp_path, monkeypatch):
-    from unraid_agent import health
+    from unraid import health
 
     monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
     assert health.check()[0] == ["nothing has checked in yet"]
@@ -716,14 +716,14 @@ def test_health_fails_when_a_loop_is_overdue_or_an_endpoint_is_down(tmp_path, mo
 
 
 def test_discord_posts_are_sent_under_the_agents_own_name(monkeypatch):
-    from unraid_agent import notice
+    from unraid import notice
 
     posted = []
     monkeypatch.setattr(notice, "_post_webhook", lambda url, payload: posted.append(payload) or True)
     url = "https://discord.com/api/webhooks/" + "1/fake-TOKEN"  # split so secret scanners don't flag it
     assert notice.Outbox([url]).send(notice.Message("hi"))
     notice.Outbox([url], username="Someone else").send(notice.Message("hi"))
-    assert [p["username"] for p in posted] == ["unraid-agent", "Someone else"]
+    assert [p["username"] for p in posted] == ["unraid", "Someone else"]
     assert posted[0]["avatar_url"].endswith("/png/unraid.png")
 
 
@@ -827,7 +827,7 @@ def test_redact_strips_docker_inspect_env_and_common_secrets():
 
 
 def test_sanitize_docker_inspect_shapes_and_redact_idempotency():
-    from unraid_agent.escalate import _redact, _sanitize_docker_inspect
+    from unraid.escalate import _redact, _sanitize_docker_inspect
 
     # Top-level Env list with KEY=VAL and object entries, plus list-wrapped inspect output
     top = json.dumps({"Name": "/plex", "Env": ["PLEX_CLAIM=claimSecret", {"name": "DB_PASS", "value": "objSecret"}]})
@@ -854,7 +854,7 @@ def test_sanitize_docker_inspect_shapes_and_redact_idempotency():
 
 def test_redact_is_linear_on_adversarial_input():
     import time
-    from unraid_agent.escalate import _redact
+    from unraid.escalate import _redact
 
     for text in ("key-" * 3000, "a-" * 6000):
         start = time.monotonic()

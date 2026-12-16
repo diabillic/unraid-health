@@ -4,14 +4,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from unraid_agent import __main__ as main
-from unraid_agent import downloads as d
-from unraid_agent import summary, tracking, userscripts
-from unraid_agent.checks import Checks
-from unraid_agent.config import Config
-from unraid_agent.findings import Finding
-from unraid_agent.state import State
-from unraid_agent.tracking import Tracking
+from unraid import __main__ as main
+from unraid import downloads as d
+from unraid import summary, tracking, userscripts
+from unraid.checks import Checks
+from unraid.config import Config
+from unraid.findings import Finding
+from unraid.state import State
+from unraid.tracking import Tracking
 
 DAY = 86400
 ROOT = "/data/downloads"

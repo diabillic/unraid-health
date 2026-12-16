@@ -1,4 +1,4 @@
-# unraid-health-agent
+# unraid-health
 
 A notify-only monitor for an Unraid server. It talks to the server through the
 unraidclaw MCP server (`https://<unraid>:9876/mcp`, Streamable HTTP, `x-api-key` auth), reports problems
@@ -210,7 +210,7 @@ Every push to `main` runs the tests. The deploy job then sends the build context
 a Docker host. There, the root-owned `agent-deploy` builds the image and replaces the container,
 and rolls back if the new one doesn't stay up. Each build pulls the newest base image and runs
 `apt-get full-upgrade`, so every deployed image is fully patched. State lives in the
-`unraid-agent-data` volume.
+`unraid-data` volume.
 
 | Variable | Expected value |
 |---|---|
@@ -218,24 +218,24 @@ and rolls back if the new one doesn't stay up. Each build pulls the newest base 
 | `PRIORITY` | `high` (default) or `low`. Picks the deploying runner (`[self-hosted, proxmox]` or `[self-hosted, low-priority]`) and sets the container label `homelab.priority`. |
 | `BUS_HOST_PORT` | Optional. Host port for the agent bus when several agents share a host. The container still listens on `AGENT_BUS_PORT`. |
 
-To prepare a Docker host, run `deploy/docker-host.sh` from the dockerfile-agent repository. It
+To prepare a Docker host, run `deploy/docker-host.sh` from the dockerfile repository. It
 installs `agent-deploy`, creates the `deploy` user, allows only the given runners in, and turns
 on unattended security upgrades. The LXC deployment below (`deploy/provision.sh`) still works as
 an alternative.
 
 ### LXC deployment (alternative)
 
-Same pattern as [sonarr-health-agent](../../../sonarr-health-agent): a systemd service
+Same pattern as [sonarr-health](../../../sonarr-health): a systemd service
 in an unprivileged Proxmox LXC, deployed by GitHub Actions through a self-hosted runner in a
 second LXC.
 
 ```
  GitHub ──push──▶ runner LXC (gh-runner, runner instance /opt/actions-runner-<repo>)
-                    └─ssh deploy@──▶ unraid-agent LXC ──https:9876/mcp──▶ unraidclaw on Unraid
+                    └─ssh deploy@──▶ unraid LXC ──https:9876/mcp──▶ unraidclaw on Unraid
 ```
 
 Each push to `main` runs the tests on a GitHub-hosted runner and then, once `AGENT_HOST` is set,
-deploys through the root-owned installer `/usr/local/sbin/unraid-agent-install`. The installer
+deploys through the root-owned installer `/usr/local/sbin/unraid-install`. The installer
 rebuilds the venv when requirements change, writes the systemd unit, and rolls back if the
 service isn't up after 20 seconds. Pull requests only run the tests.
 
@@ -307,13 +307,13 @@ Changing a variable or secret takes effect on the next deploy: re-run the workfl
 ### Operating
 
 ```bash
-ssh root@<agent-ip> journalctl -u unraid-agent -f
-cat /opt/unraid-agent/app/REVISION
+ssh root@<agent-ip> journalctl -u unraid -f
+cat /opt/unraid/app/REVISION
 ```
 
-The container has a Docker health check (`python -m unraid_agent.health`): it turns `unhealthy` when a
+The container has a Docker health check (`python -m unraid.health`): it turns `unhealthy` when a
 check cycle is more than 15 minutes overdue (`INTERVAL_MINUTES` plus 15) or the agent bus stops
-answering `/health`. `docker inspect --format '{{json .State.Health}}' unraid-agent` shows why.
+answering `/health`. `docker inspect --format '{{json .State.Health}}' unraid` shows why.
 
 ## Agent bus (MCP for an assistant such as Hermes Agent)
 
@@ -329,7 +329,7 @@ destructive tools never run unapproved. `APPROVAL_MODE` picks who asks you:
   one-time 6-digit code to `APPROVAL_NOTIFY_URLS`, a channel your assistant **cannot read**. You
   give the assistant the code and it calls `confirm_action(action_id, code)`, which runs exactly
   the stored call. Codes expire in 15 minutes, work once, and three wrong codes cancel.
-- **`client`** (buttons in your assistant): the Hermes plugin `integrations/hermes/homelab-approvals` in [sonarr-health-agent](../../../sonarr-health-agent) shows
+- **`client`** (buttons in your assistant): the Hermes plugin `integrations/hermes/homelab-approvals` in [sonarr-health](../../../sonarr-health) shows
   **Allow / Deny** buttons before every destructive agent tool, and the agent trusts that. Each
   action is announced to `APPROVAL_NOTIFY_URLS` **before** it runs (if the announcement fails, it
   doesn't run) and its result after, so you see everything that runs. Trade-off: if your assistant
@@ -368,5 +368,5 @@ mcp_servers:
 ```bash
 pip install -r requirements.txt pytest
 python -m pytest -q
-python -m unraid_agent --once   # with UNRAIDCLAW_* and STATE_PATH exported
+python -m unraid --once   # with UNRAIDCLAW_* and STATE_PATH exported
 ```

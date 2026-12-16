@@ -1,4 +1,4 @@
-"""Entry point: python -m unraid_agent [--once]"""
+"""Entry point: python -m unraid [--once]"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .notify import Notifier
 from .state import State
 from . import appdata_backup, space, summary, updates, userscripts
 
-log = logging.getLogger("unraid_agent")
+log = logging.getLogger("unraid")
 
 INCOMPLETE_KEYS = {"mcp:down", "mcp:degraded", "mcp:tools-failing", "mcp:permissions"}
 CYCLE_GRACE = 15 * 60  # longest a cycle (checks plus an LLM diagnosis) should take
@@ -139,7 +139,7 @@ def main() -> None:
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("Couldn't prepare the User Scripts SSH key: %s", exc)
     if cfg.bus_token and cfg.bus_port and not args.once:
-        serve_mcp("0.0.0.0", cfg.bus_port, cfg.bus_token, bus_tools(cfg, runtime), "unraid-agent", approvals)
+        serve_mcp("0.0.0.0", cfg.bus_port, cfg.bus_token, bus_tools(cfg, runtime), "unraid", approvals)
         health.endpoint("agent bus", f"http://127.0.0.1:{cfg.bus_port}/health")
     log.info(
         "Starting: unraidclaw=%s pinned=%s pools=%s escalation=%s model=%s bus=%s approvals=%s/%s bot_alerts=%s user_scripts=%s release_notes=%s github_token=%s interval=%smin",

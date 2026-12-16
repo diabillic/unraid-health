@@ -1,9 +1,9 @@
 from unittest import mock
 
-from unraid_agent import downloads as d
-from unraid_agent import userscripts
-from unraid_agent.checks import Checks
-from unraid_agent.config import Config
+from unraid import downloads as d
+from unraid import userscripts
+from unraid.checks import Checks
+from unraid.config import Config
 
 DAY = 86400
 NOW = 1_800_000_000
@@ -74,8 +74,8 @@ def test_unreachable_report_keeps_download_findings_open():
 
 
 def test_user_scripts_runs_cleanup():
-    from unraid_agent import tracking
-    from unraid_agent.state import State
+    from unraid import tracking
+    from unraid.state import State
     checks = Checks.__new__(Checks)
     checks.cfg = cfg(userscripts_host="unraid", userscripts_host_key="ssh-ed25519 AAAA", downloads_delete=True)
     checks.state = State("/nonexistent/state.json")
@@ -92,7 +92,7 @@ def test_user_scripts_runs_cleanup():
 
 
 def test_no_stale_items_skips_tracking():
-    from unraid_agent import tracking
+    from unraid import tracking
     checks = Checks.__new__(Checks)
     checks.cfg = cfg(userscripts_host="unraid", userscripts_host_key="ssh-ed25519 AAAA")
     checks.unchecked = []

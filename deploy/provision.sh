@@ -3,7 +3,7 @@
 #   - SSH to the Proxmox host as root (PVE_HOST, default alias "pve")
 #   - gh CLI authenticated with admin on the repo
 # Reuses the existing gh-runner LXC (found by hostname) and registers a second runner
-# instance there for this repo, creates the unraid-agent LXC, authorises the runner's deploy
+# instance there for this repo, creates the unraid LXC, authorises the runner's deploy
 # key on it, and sets the AGENT_HOST repo variable.
 # Env: PVE_HOST, GH_REPO, GH_BIN, RUNNER_CTID, AGENT_CTID (default auto),
 #      plus STORAGE / BRIDGE / VLAN / TEMPLATE_STORAGE passed through to create-lxc.sh.
@@ -17,10 +17,10 @@ REPO=${GH_REPO:-$(cd "$HERE" && "$GH" repo view --json nameWithOwner --jq .nameW
 [[ -n "$REPO" ]] || { echo "set GH_REPO=owner/name" >&2; exit 1; }
 RUNNER_NAME=${RUNNER_NAME:-gh-runner}
 RUNNER_DIR=${RUNNER_DIR:-/opt/actions-runner-${REPO#*/}}
-AGENT_NAME=${AGENT_NAME:-unraid-agent}
+AGENT_NAME=${AGENT_NAME:-unraid}
 # Public key put in the LXCs' root authorized_keys for admin access.
 ADMIN_PUBKEY=${ADMIN_PUBKEY:-$HOME/.ssh/id_ed25519.pub}
-REMOTE=/root/unraid-agent-provision
+REMOTE=/root/unraid-provision
 
 passthru=""
 for v in STORAGE BRIDGE VLAN TEMPLATE_STORAGE DISTRO; do
@@ -32,7 +32,7 @@ kv() { sed -n "s/^$1=//p" <<<"$2" | tail -1; }
 echo "==> Copying scripts to $PVE:$REMOTE"
 ssh "$PVE" "mkdir -p $REMOTE"
 scp -q "$HERE/proxmox/create-lxc.sh" "$HERE/lxc/bootstrap-runner.sh" "$HERE/lxc/bootstrap-agent.sh" \
-  "$HERE/lxc/unraid-agent-install" "$PVE:$REMOTE/"
+  "$HERE/lxc/unraid-install" "$PVE:$REMOTE/"
 scp -q "$ADMIN_PUBKEY" "$PVE:$REMOTE/admin.pub"
 
 echo "==> Runner LXC"
@@ -56,8 +56,8 @@ DEPLOY_PUBKEY=$(kv DEPLOY_PUBKEY "$out")
 
 echo "==> Preparing agent CT $ACT"
 ssh "$PVE" "pct push $ACT $REMOTE/bootstrap-agent.sh /root/bootstrap-agent.sh && \
-  pct push $ACT $REMOTE/unraid-agent-install /root/unraid-agent-install && \
-  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY='$DEPLOY_PUBKEY' INSTALLER=/root/unraid-agent-install \
+  pct push $ACT $REMOTE/unraid-install /root/unraid-install && \
+  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY='$DEPLOY_PUBKEY' INSTALLER=/root/unraid-install \
   bash /root/bootstrap-agent.sh"
 
 echo "==> Trusting agent host key on runner (read via Proxmox, not over the network)"

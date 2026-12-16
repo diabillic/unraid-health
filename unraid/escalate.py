@@ -28,7 +28,7 @@ from .state import State
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = "unraid-health-agent/1.0"
+USER_AGENT = "unraid-health/1.0"
 MAX_TURNS = 15
 MAX_RESULT_CHARS = 12000
 

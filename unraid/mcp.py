@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "unraid-health-agent", "version": "1.0"}
+CLIENT_INFO = {"name": "unraid-health", "version": "1.0"}
 
 
 class MCPError(RuntimeError):
