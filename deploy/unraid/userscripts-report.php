@@ -1,7 +1,8 @@
 <?php
 // Read-only report on the User Scripts plugin and the download folders, for unraid-agent. It is the
 // forced command of the agent's SSH key (deploy/install-userscripts-access.sh), so the key can run
-// nothing else. Prints one JSON object. Changes nothing.
+// nothing else. Prints one JSON object. Only two commands change anything: "delete" (one stale download)
+// and "update-containers" (the containers listed in UPDATE_CONF).
 //
 // User Scripts discards each script's exit code, so the agent judges a run by its log: the plugin
 // appends every run to /tmp/user.scripts/tmpScripts/<name>/log.txt between "Script Starting <date>"
@@ -28,9 +29,17 @@ const MAX_AB_WARNINGS = 50;
 const AB_TAIL_LINES = 25;
 const DOWNLOADS_CONF = '/boot/config/unraid-agent/downloads.conf';
 const SPACE_CONF = '/boot/config/unraid-agent/space.conf';
+const UPDATE_CONF = '/boot/config/unraid-agent/auto-update.conf';  // container names, one per line
+const UPDATE_LOCK = '/var/run/unraid-agent-update.lock';
+const PULL_ATTEMPTS = 3;
+const PULL_DELAY = 15;       // seconds between download attempts
+const PULL_SECONDS = 150;    // give up on one download attempt after this long
+const UPDATE_SECONDS = 300;  // start no further download attempt after this long
+const BACKUP_MARGIN = 900;   // don't touch containers this close to the next Appdata Backup
 const SPACE_SECONDS = 540;   // give up on a space scan after this long
 const MAX_ITEMS = 300;       // per download folder
 const MAX_WALK = 200000;     // directory entries read per download folder
+const DOCKER_MANAGER = '/usr/local/emhttp/plugins/dynamix.docker.manager';
 const TMP = '/tmp/user.scripts';
 const TAIL_LINES = 30;
 const MAX_HITS = 100;
@@ -165,7 +174,7 @@ function rm_tree(string $path): bool {
   return @rmdir($path);
 }
 
-// The only change this script can make: delete one stale item of a configured download folder.
+// Delete one stale item of a configured download folder.
 function delete_item(string $root, string $rel): array {
   $no = fn(string $why) => ['deleted' => false, 'reason' => $why];
   $conf = null;
@@ -506,13 +515,124 @@ function appdata_backup(): array {
   ];
 }
 
-// The agent's command: "report" (default), "space", or "delete <base64url of {"root": ..., "path": ...}>".
+// Run docker with these arguments: [exit code, output lines].
+function docker(string ...$args): array {
+  exec('docker ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1', $out, $code);
+  return [$code, $out];
+}
+
+function docker_inspect(string $kind, string $name): ?array {
+  [$code, $out] = docker($kind, 'inspect', $name);
+  $rows = $code === 0 ? json_decode(implode("\n", $out), true) : null;
+  return is_array($rows[0] ?? null) ? $rows[0] : null;
+}
+
+// Why containers must be left alone now, or null. Appdata Backup stops and updates containers itself.
+function update_blocked(): ?string {
+  $fh = @fopen(APPDATA_BACKUP_TMP . '/lock', 'rb');
+  if ($fh) {
+    $free = @flock($fh, LOCK_SH | LOCK_NB);
+    if ($free) @flock($fh, LOCK_UN);
+    fclose($fh);
+    if (!$free) return 'the appdata backup is running';
+  }
+  $c = json_decode((string)@file_get_contents(APPDATA_BACKUP_DIR . '/config.json'), true);
+  if (is_numeric($c['backupFrequencyHour'] ?? null) && is_numeric($c['backupFrequencyMinute'] ?? null)) {
+    $at = (int)$c['backupFrequencyHour'] * 3600 + (int)$c['backupFrequencyMinute'] * 60;
+    $now = (int)date('G') * 3600 + (int)date('i') * 60 + (int)date('s');
+    $until = ($at - $now + 86400) % 86400;
+    // just after the start time it may not hold its lock yet
+    if ($until <= BACKUP_MARGIN || $until > 86400 - 120) return 'the appdata backup is about to start';
+  }
+  return null;
+}
+
+// Bring every listed container that uses $image up to the registry's current image. The download comes
+// first: Unraid's own script recreates a container from the old image when the registry refuses it.
+function update_image(string $image, array $names, float $deadline): array {
+  $r = ['image' => $image, 'containers' => $names, 'updated' => [], 'error' => null, 'broken' => []];
+  $stop = function (string $why) use (&$r) { $r['error'] = clip($why); return $r; };
+  $remote = (new DockerUpdate())->getRemoteVersionV2($image);
+  if (!$remote) return $stop("couldn't read the current version from the registry");
+  $has = function () use ($image, $remote): bool {
+    foreach (docker_inspect('image', $image)['RepoDigests'] ?? [] as $d) if (str_ends_with($d, "@$remote")) return true;
+    return false;
+  };
+  for ($try = 1; !$has(); $try++) {
+    exec('timeout ' . PULL_SECONDS . ' docker pull -q ' . escapeshellarg($image) . ' 2>&1', $out, $code);
+    if ($code === 0) break;
+    if ($try >= PULL_ATTEMPTS || microtime(true) > $deadline) return $stop('the download failed: ' . trim((string)end($out)));
+    sleep(PULL_DELAY);
+  }
+  $old = [];
+  foreach ($names as $name) {
+    $want = docker_inspect('image', $image)['Id'] ?? null;
+    $before = docker_inspect('container', $name);
+    if (!$want || !$before) return $stop("couldn't inspect $name");
+    if ($before['Image'] === $want) continue;
+    if ($why = update_blocked()) return $stop("not updated yet: $why");
+    exec(DOCKER_MANAGER . '/scripts/update_container ' . escapeshellarg($name) . ' 2>&1');
+    $after = docker_inspect('container', $name);
+    if (!$after || ($before['State']['Running'] && !$after['State']['Running'])) {
+      $r['broken'][] = $name;  // leave the others as they are
+      return $stop($after ? "$name didn't start again after its update" : "$name wasn't recreated after its update");
+    }
+    if ($after['Image'] !== $want && $after['Image'] === $before['Image']) return $stop("$name still runs the old image after its update");
+    $r['updated'][] = $name;
+    $old[$before['Image']] = true;
+  }
+  foreach (array_keys($old) as $id) docker('image', 'rm', $id);  // docker refuses if anything still uses it
+  return $r;
+}
+
+function update_containers(): array {
+  $names = [];
+  foreach (@file(UPDATE_CONF, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+    if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*$/', trim($line))) $names[trim($line)] = true;
+  }
+  $out = ['configured' => (bool)$names, 'skipped' => null, 'images' => []];
+  if (!$names) return $out;
+  $lock = fopen(UPDATE_LOCK, 'c');
+  if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return ['skipped' => 'another update is running'] + $out;
+  if (docker('info')[0] !== 0) return ['skipped' => "Docker isn't running"] + $out;
+  if ($why = update_blocked()) return ['skipped' => $why] + $out;
+
+  // Unraid's own registry lookup, loaded the way its update_container script does
+  $docroot = $_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
+  $_SERVER['REQUEST_URI'] = '';
+  require_once "$docroot/webGui/include/Wrappers.php";
+  extract(parse_plugin_cfg('dynamix', true));
+  $login_locale = _var($display, 'locale');
+  require_once DOCKER_MANAGER . '/include/DockerClient.php';
+
+  $deadline = microtime(true) + UPDATE_SECONDS;
+  $images = $missing = [];
+  foreach (array_keys($names) as $name) {
+    $c = docker_inspect('container', (string)$name);
+    if ($c) $images[$c['Config']['Image']][] = (string)$name; else $missing[] = (string)$name;
+  }
+  foreach ($images as $image => $list) $out['images'][] = update_image((string)$image, $list, $deadline);
+  foreach ($missing as $name) {
+    $out['images'][] = ['image' => "container $name", 'containers' => [$name], 'updated' => [],
+                        'error' => 'no such container', 'broken' => [$name]];
+  }
+  return $out;
+}
+
+// The agent's command: "report" (default), "space", "update-containers", or "delete <base64url of {"root": ..., "path": ...}>".
 $command = trim((string)getenv('SSH_ORIGINAL_COMMAND'));
 if (preg_match('/^delete ([A-Za-z0-9_-]+={0,2})$/', $command, $m)) {
   $args = json_decode((string)base64_decode(strtr($m[1], '-_', '+/'), true), true);
   $ok = is_array($args) && is_string($args['root'] ?? null) && is_string($args['path'] ?? null);
   echo json_encode($ok ? delete_item($args['root'], $args['path']) : ['deleted' => false, 'reason' => 'bad arguments'],
                    JSON_UNESCAPED_SLASHES), "\n";
+  exit;
+}
+if ($command === 'update-containers') {
+  ob_start();  // Unraid's includes may print; the reply is one JSON object
+  $result = update_containers();
+  ob_end_clean();
+  echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
   exit;
 }
 if ($command === 'space') {

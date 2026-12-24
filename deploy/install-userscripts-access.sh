@@ -9,6 +9,8 @@
 #             (README "Downloads"). Unset keeps the folders already configured; empty ("") removes them.
 #   SPACE_DIR  optional: the share the daily "what changed" report covers, e.g. /mnt/user/data (README
 #             "Space changes"). Unset keeps what's configured; empty ("") turns the report off.
+#   AUTO_UPDATE  optional: containers to update automatically, one per line (README "Automatic container
+#             updates"). Unset keeps what's configured; empty ("") turns it off.
 #   SPACE_EXCLUDE  optional, with SPACE_DIR: top-level folders to leave out, one per line
 # Unraid's /root/.ssh links to /boot/config/ssh/root, and the reporter lives on the flash drive, so both
 # survive reboots.
@@ -26,6 +28,9 @@ case "$pub" in ssh-ed25519\ *) ;; *) echo "Couldn't read the agent's public key:
 u "mkdir -p $(dirname $dest) && cat > $dest" < "$here/unraid/userscripts-report.php"
 if [ -n "${DOWNLOADS_DIRS+set}" ]; then
   printf '%s\n' "$DOWNLOADS_DIRS" | u "cat > $(dirname $dest)/downloads.conf"
+fi
+if [ -n "${AUTO_UPDATE+set}" ]; then
+  printf '%s\n' "$AUTO_UPDATE" | u "cat > $(dirname $dest)/auto-update.conf"
 fi
 if [ -n "${SPACE_DIR+set}" ]; then
   conf="$(dirname $dest)/space.conf"

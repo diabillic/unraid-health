@@ -22,7 +22,7 @@ from .graphql import UnraidGraphQL
 from .mcp import MCPClient, MCPError
 from .notify import Notifier
 from .state import State
-from . import appdata_backup, space, summary, updates, userscripts
+from . import appdata_backup, autoupdate, space, summary, updates, userscripts
 
 log = logging.getLogger("unraid")
 
@@ -84,7 +84,12 @@ def bus_tools(cfg: Config, runtime: Runtime) -> list[BusTool]:
 def run_cycle(cfg: Config, mcp: MCPClient, state: State, notifier: Notifier, runtime: Runtime | None = None) -> list[Finding]:
     gql = UnraidGraphQL(cfg.unraid_graphql_url, cfg.unraid_api_key) if cfg.pools_enabled else None
     checks = Checks(mcp, state, cfg, datetime.now(timezone.utc), gql)
-    findings = checks.run()
+    try:  # before the checks, so they see the updated containers
+        auto = autoupdate.run(cfg, state)
+    except Exception:
+        log.exception("Container auto-update failed")
+        auto = []
+    findings = auto + checks.run()
     try:
         diagnosis = escalate(mcp, state, cfg, findings, gql)
     except Exception:  # diagnosis is best-effort; never lose the notification over it

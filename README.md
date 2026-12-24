@@ -77,6 +77,26 @@ How it works:
 - Undelivered reports stay queued and are retried next cycle. `RELEASE_NOTES=false` turns it off;
   `DOCKER_IGNORE` containers are skipped.
 
+## Automatic container updates
+
+The agent can install updates for chosen containers as soon as the registry has them. Unraid itself
+only looks once a day, so otherwise the nightly Appdata Backup is often the first to try a new image,
+and a registry that refuses the download (`toomanyrequests`) makes that backup run count as failed.
+
+List the container names in `/boot/config/unraid-agent/auto-update.conf` on Unraid, one per line; no
+file means off. It uses the [User Scripts](#user-scripts) SSH access, whose `update-containers`
+command takes no arguments, so the agent can't choose anything outside that file. Every cycle:
+
+- The image is downloaded first, with up to 3 tries. If the registry refuses, no container is touched
+  and the next cycle tries again; an hour of failures sends an alert.
+- Then Unraid's own `update_container` recreates every listed container that runs an older image. That
+  includes one left behind when another container already downloaded the image they share.
+- Each container is checked afterwards. One that is gone or didn't start again is reported at once,
+  and the rest are left alone. A stopped container is updated and stays stopped.
+- Nothing is touched while Appdata Backup runs or in the 15 minutes before it starts.
+
+Updates are announced by the [container update report](#container-update-reports).
+
 ## User Scripts
 
 The User Scripts plugin discards every script's exit code and always logs "Script Finished", so
@@ -84,7 +104,8 @@ the agent judges a run by its log (`/tmp/user.scripts/tmpScripts/<name>/log.txt`
 appends each run between `Script Starting` and `Script Finished`). unraidclaw has no User Scripts
 tool, so the agent reads this over SSH: its own key, made inside the container on first start and
 kept in its volume, may only run `deploy/unraid/userscripts-report.php`, which prints a JSON
-summary of each script's latest run and changes nothing.
+summary of each script's latest run. Its only commands that change anything are the guarded delete
+([Downloads](#downloads)) and [automatic container updates](#automatic-container-updates).
 
 - **Errors:** lines of the latest finished run matching the built-in patterns (`ERROR`,
   `error:`, `Error response`, `failed to`, `fatal`, `command not found`, `permission denied`,
