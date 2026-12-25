@@ -11,6 +11,8 @@
 #             "Space changes"). Unset keeps what's configured; empty ("") turns the report off.
 #   AUTO_UPDATE  optional: containers to update automatically, one per line (README "Automatic container
 #             updates"). Unset keeps what's configured; empty ("") turns it off.
+#   VM_HEAL   optional: VMs to check and repair, one per line (README "VM repair"). Unset keeps what's
+#             configured; empty ("") turns it off.
 #   SPACE_EXCLUDE  optional, with SPACE_DIR: top-level folders to leave out, one per line
 # Unraid's /root/.ssh links to /boot/config/ssh/root, and the reporter lives on the flash drive, so both
 # survive reboots.
@@ -31,6 +33,9 @@ if [ -n "${DOWNLOADS_DIRS+set}" ]; then
 fi
 if [ -n "${AUTO_UPDATE+set}" ]; then
   printf '%s\n' "$AUTO_UPDATE" | u "cat > $(dirname $dest)/auto-update.conf"
+fi
+if [ -n "${VM_HEAL+set}" ]; then
+  printf '%s\n' "$VM_HEAL" | u "cat > $(dirname $dest)/vm-heal.conf"
 fi
 if [ -n "${SPACE_DIR+set}" ]; then
   conf="$(dirname $dest)/space.conf"

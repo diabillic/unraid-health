@@ -3,7 +3,8 @@
 A notify-only monitor for an Unraid server. It talks to the server through the
 unraidclaw MCP server (`https://<unraid>:9876/mcp`, Streamable HTTP, `x-api-key` auth), reports problems
 to Apprise targets (Discord, etc.), and asks an LLM via OpenCode Go to diagnose anything serious
-using **read-only** tools. It never changes the server.
+using **read-only** tools. It changes the server only where you list something for it to look after:
+[container updates](#automatic-container-updates), [VM repair](#vm-repair) and [stale downloads](#downloads).
 
 ## What it checks each cycle
 
@@ -21,6 +22,7 @@ using **read-only** tools. It never changes the server.
 | UPS (NUT) | `upsmon` syslog events: on battery, battery low, communications lost, replace battery, forced shutdown. Unraid's API only reads apcupsd, so NUT isn't visible there | yes |
 | Docker image usage (via `UNRAID_API_KEY`) | a container's writable layer ≥ `DOCKER_RW_WARN_GB` (5), its log ≥ `DOCKER_LOG_WARN_GB` (1), or its writable layer grew ≥ `DOCKER_RW_GROWTH_GB` (2) within 24 h. The API has no docker.img % figure, so this catches the causes; Unraid's own docker.img utilization notifications are forwarded too | writable layer and growth |
 | VMs (off when `CHECK_VMS=false`) | autostart VM not running; running → stopped; paused; crashed | yes |
+| Listed VMs (same SSH access, `vm-heal.conf`) | a VM that is off, doesn't answer, or has a stopped service or missing mount is repaired and the repair reported; an alert if that fails. See [VM repair](#vm-repair) | no |
 | Unraid notifications | new unarchived `warning`/`alert` (first run only summarises the backlog) | alerts |
 | Syslog | new lines matching disk I/O, ATA link, BTRFS/XFS/EXT4, MCE, OOM, NVMe patterns | yes |
 | System | memory ≥ `MEM_WARN_PERCENT`; 15-min load ≥ `LOAD_WARN` (if set) | memory |
@@ -97,6 +99,33 @@ command takes no arguments, so the agent can't choose anything outside that file
 
 Updates are announced by the [container update report](#container-update-reports).
 
+## VM repair
+
+A VM can be "running" while everything in it is dead, or stay off after a short power cut: a UPS script
+shuts it down, power returns, and the start comes while it is still shutting down. The agent can check
+chosen VMs from the outside and the inside, and get them working again.
+
+List them in `/boot/config/unraid-agent/vm-heal.conf` on Unraid, one per line; no file means off:
+
+```
+backup-server url=https://192.168.1.30:8007/api2/json/ping mount=/mnt/backups services=proxmox-backup,proxmox-backup-proxy
+```
+
+`url` must answer HTTP 200 without a login. `services` (systemd units) and `mount` are optional and are
+checked in the VM through the QEMU guest agent. It uses the [User Scripts](#user-scripts) SSH access,
+whose `heal-vms` command takes no arguments, so the agent can't choose anything outside that file.
+
+| What is wrong | What Unraid does |
+|---|---|
+| the VM is off or crashed | starts it at once |
+| no answer, a stopped service, or the mount is missing, for 5 minutes | mounts it and restarts the services, once |
+| still broken, the guest agent is silent, or it is stuck shutting down | shuts it down, forces it off after 90 seconds, and starts it |
+| paused, or the mount is there but doesn't answer (it may just be busy) | nothing; you get an alert |
+
+- Nothing is touched while the UPS (NUT) is on battery or the nut-actions plugin is at work.
+- After 3 repairs within 24 hours it stops trying and says so.
+- **To keep a listed VM off on purpose, put a `#` in front of its line first**, or the next check starts it.
+
 ## User Scripts
 
 The User Scripts plugin discards every script's exit code and always logs "Script Finished", so
@@ -105,7 +134,8 @@ appends each run between `Script Starting` and `Script Finished`). unraidclaw ha
 tool, so the agent reads this over SSH: its own key, made inside the container on first start and
 kept in its volume, may only run `deploy/unraid/userscripts-report.php`, which prints a JSON
 summary of each script's latest run. Its only commands that change anything are the guarded delete
-([Downloads](#downloads)) and [automatic container updates](#automatic-container-updates).
+([Downloads](#downloads)), [automatic container updates](#automatic-container-updates) and
+[VM repair](#vm-repair).
 
 - **Errors:** lines of the latest finished run matching the built-in patterns (`ERROR`,
   `error:`, `Error response`, `failed to`, `fatal`, `command not found`, `permission denied`,

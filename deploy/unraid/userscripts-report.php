@@ -1,8 +1,8 @@
 <?php
 // Read-only report on the User Scripts plugin and the download folders, for unraid-agent. It is the
 // forced command of the agent's SSH key (deploy/install-userscripts-access.sh), so the key can run
-// nothing else. Prints one JSON object. Only two commands change anything: "delete" (one stale download)
-// and "update-containers" (the containers listed in UPDATE_CONF).
+// nothing else. Prints one JSON object. Only three commands change anything: "delete" (one stale download),
+// "update-containers" (the containers listed in UPDATE_CONF) and "heal-vms" (the VMs listed in HEAL_CONF).
 //
 // User Scripts discards each script's exit code, so the agent judges a run by its log: the plugin
 // appends every run to /tmp/user.scripts/tmpScripts/<name>/log.txt between "Script Starting <date>"
@@ -36,6 +36,18 @@ const PULL_DELAY = 15;       // seconds between download attempts
 const PULL_SECONDS = 150;    // give up on one download attempt after this long
 const UPDATE_SECONDS = 300;  // start no further download attempt after this long
 const BACKUP_MARGIN = 900;   // don't touch containers this close to the next Appdata Backup
+const HEAL_CONF = '/boot/config/unraid-agent/vm-heal.conf';  // VMs to check and repair, one per line
+const HEAL_STATE = '/var/run/unraid-agent-vm-heal.json';
+const HEAL_LOCK = '/var/run/unraid-agent-vm-heal.lock';
+const NUT_PID = '/var/run/nut-actions.pid';  // the nut-actions plugin is stopping or starting guests
+const VIRSH = 'virsh';
+const CURL = 'curl';
+const UPSC = 'upsc';
+const HEAL_CONFIRM = 300;    // a running VM must fail its checks this long before it is touched
+const HEAL_TRIES = 3;        // repairs per VM within 24 hours, then only report
+const HEAL_DOWN = 90;        // seconds a VM gets to shut down cleanly before it is forced off
+const HEAL_UP = 150;         // seconds to wait for a repaired VM to work again
+const HEAL_STEP = 5;         // seconds between checks while waiting
 const SPACE_SECONDS = 540;   // give up on a space scan after this long
 const MAX_ITEMS = 300;       // per download folder
 const MAX_WALK = 200000;     // directory entries read per download folder
@@ -619,7 +631,164 @@ function update_containers(): array {
   return $out;
 }
 
-// The agent's command: "report" (default), "space", "update-containers", or "delete <base64url of {"root": ..., "path": ...}>".
+// vm-heal.conf: "<vm> url=<health URL> [mount=<path in the VM>] [services=<unit>,<unit>]" per line. A line that
+// can't be read is returned with 'bad' set, so a typo is reported instead of silently turning the check off.
+function heal_conf(): array {
+  $out = [];
+  foreach (@file(HEAL_CONF, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+    $line = trim($line);
+    if ($line === '' || $line[0] === '#') continue;
+    $words = preg_split('/\s+/', $line);
+    $c = ['name' => array_shift($words), 'url' => null, 'mount' => null, 'services' => [], 'bad' => false];
+    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*$/', $c['name'])) $c['bad'] = true;
+    foreach ($words as $w) {
+      if (preg_match('#^url=(https?://[A-Za-z0-9_.:/?=&%\[\]-]+)$#', $w, $m)) $c['url'] = $m[1];
+      elseif (preg_match('#^mount=(/[A-Za-z0-9_./-]+)$#', $w, $m)) $c['mount'] = $m[1];
+      elseif (preg_match('#^services=([A-Za-z0-9][A-Za-z0-9@_.,-]*)$#', $w, $m)) $c['services'] = array_values(array_filter(explode(',', $m[1])));
+      else $c['bad'] = true;
+    }
+    if (!$c['url']) $c['bad'] = true;
+    $out[] = $c;
+  }
+  return $out;
+}
+
+// Run virsh with these arguments: [exit code, output].
+function virsh(string ...$args): array {
+  exec('timeout 30 ' . VIRSH . ' ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1', $out, $code);
+  return [$code, trim(implode("\n", $out))];
+}
+
+// Run a shell script in the VM through its guest agent: its exit code, -1 if it didn't finish in time, or
+// null if the guest agent doesn't answer.
+function guest_run(string $vm, string $script, int $seconds): ?int {
+  $ask = function (string $cmd, array $args) use ($vm): ?array {
+    [$code, $out] = virsh('qemu-agent-command', $vm, json_encode(['execute' => $cmd, 'arguments' => $args], JSON_UNESCAPED_SLASHES), '--timeout', '10');
+    $r = $code === 0 ? json_decode($out, true) : null;
+    return is_array($r['return'] ?? null) ? $r['return'] : null;
+  };
+  $pid = $ask('guest-exec', ['path' => '/bin/sh', 'arg' => ['-c', $script]])['pid'] ?? null;
+  if ($pid === null) return null;
+  for ($end = microtime(true) + $seconds; ; usleep(500000)) {
+    $r = $ask('guest-exec-status', ['pid' => $pid]);
+    if ($r === null) return null;
+    if ($r['exited'] ?? false) return (int)($r['exitcode'] ?? 1);
+    if (microtime(true) > $end) return -1;
+  }
+}
+
+// What is wrong with a VM: [problem or null, state, whether a repair may help].
+function vm_problem(array $c): array {
+  [$code, $dom] = virsh('domstate', $c['name']);
+  if ($code !== 0) return ["Unraid can't read its state: " . clip($dom), 'unknown', false];
+  if ($dom === 'shut off' || $dom === 'crashed') return ["it is $dom", 'off', true];
+  if ($dom === 'in shutdown') return ['it is stuck shutting down', 'stuck', true];
+  if ($dom !== 'running') return ["it is $dom", $dom, false];
+  for ($try = 1; ; $try++) {
+    $http = trim((string)exec(CURL . ' -sk -m 10 -o /dev/null -w "%{http_code}" ' . escapeshellarg($c['url'])));
+    if ($http === '200') break;
+    if ($try >= 2) return ["its web address doesn't answer", 'running', true];
+    sleep(HEAL_STEP);
+  }
+  $script = '';
+  foreach ($c['services'] as $s) $script .= "systemctl is-active -q $s || exit 10; ";
+  if ($c['mount']) $script .= "mountpoint -q {$c['mount']} || exit 11; timeout 10 ls {$c['mount']} >/dev/null || exit 12; ";
+  if ($script === '') return [null, 'running', false];
+  // a guest agent that doesn't answer proves nothing while the web address works
+  switch (guest_run($c['name'], $script . 'exit 0', 20)) {
+    case 10: return ['a service in it is not running (' . implode(', ', $c['services']) . ')', 'running', true];
+    case 11: return ["{$c['mount']} is not mounted in it", 'running', true];
+    case 12: case -1: return ["{$c['mount']} in it doesn't answer", 'running', false];  // may just be busy
+  }
+  return [null, 'running', false];
+}
+
+// Why VMs must be left alone now, or null.
+function heal_blocked(): ?string {
+  $pid = (int)trim((string)@file_get_contents(NUT_PID));
+  if ($pid > 0 && is_dir("/proc/$pid")) return 'nut-actions is stopping or starting guests';
+  exec(UPSC . ' -l 2>/dev/null', $names);
+  foreach ($names as $ups) {
+    if (preg_match('/\bOB\b/', (string)exec(UPSC . ' ' . escapeshellarg(trim($ups)) . ' ups.status 2>/dev/null'))) return 'the UPS is on battery';
+  }
+  return null;
+}
+
+// Shut a VM down, forced if it doesn't finish, and start it again. Returns an error or null.
+function power_cycle(string $vm): ?string {
+  $off = fn(): bool => in_array(virsh('domstate', $vm)[1], ['shut off', 'crashed'], true);
+  virsh('shutdown', $vm);
+  for ($end = microtime(true) + HEAL_DOWN; !$off() && microtime(true) < $end; ) sleep(HEAL_STEP);
+  if (!$off()) virsh('destroy', $vm);
+  if (!$off()) return "it couldn't be stopped";
+  [$code, $out] = virsh('start', $vm);
+  return $code === 0 ? null : clip($out);
+}
+
+// Check one VM and repair it if it's broken: start it, restart its services, or power cycle it, the mildest first.
+// $st is what is known about it from earlier checks; $save stores it before anything is touched.
+function heal_vm(array $c, array &$st, callable $save): array {
+  $r = ['name' => $c['name'], 'healthy' => false, 'problem' => null, 'action' => null, 'fixed' => false, 'waiting' => null,
+        'confirming' => false, 'gave_up' => false, 'error' => null, 'down_since' => null];
+  if ($c['bad']) return array_replace($r, ['problem' => "its line in vm-heal.conf can't be read", 'waiting' => 'it is not being checked']);
+  $now = time();
+  [$problem, $state, $repairable] = vm_problem($c);
+  if ($problem === null) {
+    unset($st['since'], $st['services']);
+    return array_replace($r, ['healthy' => true]);
+  }
+  $st['since'] ??= $now;
+  $r['problem'] = $problem;
+  $r['down_since'] = $st['since'];
+  if ($why = heal_blocked()) return array_replace($r, ['waiting' => $why]);
+  if ($state !== 'off' && $now - $st['since'] < HEAL_CONFIRM) return array_replace($r, ['waiting' => 'checking again before acting', 'confirming' => true]);
+  if (!$repairable) return array_replace($r, ['waiting' => 'this needs a person']);
+  $st['tries'] = array_values(array_filter($st['tries'] ?? [], fn($t) => $t > $now - 86400));
+  if (count($st['tries']) >= HEAL_TRIES) return array_replace($r, ['gave_up' => true]);
+  $st['tries'][] = $now;
+  $services = $state === 'running' && $c['services'] && empty($st['services']);
+  if ($services) $st['services'] = true;  // once per outage
+  $save();
+
+  if ($state === 'off') {
+    $r['action'] = 'started it';
+    [$code, $out] = virsh('start', $c['name']);
+    if ($code !== 0) $r['error'] = clip($out);
+  } else {
+    $script = $c['mount'] ? "mountpoint -q {$c['mount']} || mount {$c['mount']}; " : '';
+    if ($services && guest_run($c['name'], $script . 'systemctl restart ' . implode(' ', $c['services']), 60) !== null) {
+      $r['action'] = 'restarted its services';
+    } else {
+      $r['action'] = 'power cycled it';
+      $r['error'] = power_cycle($c['name']);
+    }
+  }
+  if ($r['error'] !== null) return $r;
+  for ($end = microtime(true) + HEAL_UP; ; sleep(HEAL_STEP)) {
+    if (vm_problem($c)[0] === null) {
+      unset($st['since'], $st['services']);
+      return array_replace($r, ['healthy' => true, 'fixed' => true]);
+    }
+    if (microtime(true) > $end) return $r;
+  }
+}
+
+function heal_vms(): array {
+  $conf = heal_conf();
+  $out = ['configured' => (bool)$conf, 'skipped' => null, 'vms' => []];
+  if (!$conf) return $out;
+  $lock = fopen(HEAL_LOCK, 'c');
+  if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return ['skipped' => 'another check is running'] + $out;
+  $known = json_decode((string)@file_get_contents(HEAL_STATE), true) ?: [];
+  $state = [];
+  $save = function () use (&$state) { file_put_contents(HEAL_STATE, json_encode($state)); };
+  foreach ($conf as $c) $state[$c['name']] = $known[$c['name']] ?? [];
+  foreach ($conf as $c) $out['vms'][] = heal_vm($c, $state[$c['name']], $save);
+  $save();
+  return $out;
+}
+
+// The agent's command: "report" (default), "space", "update-containers", "heal-vms", or "delete <base64url of {"root": ..., "path": ...}>".
 $command = trim((string)getenv('SSH_ORIGINAL_COMMAND'));
 if (preg_match('/^delete ([A-Za-z0-9_-]+={0,2})$/', $command, $m)) {
   $args = json_decode((string)base64_decode(strtr($m[1], '-_', '+/'), true), true);
@@ -633,6 +802,10 @@ if ($command === 'update-containers') {
   $result = update_containers();
   ob_end_clean();
   echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
+  exit;
+}
+if ($command === 'heal-vms') {
+  echo json_encode(heal_vms(), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
   exit;
 }
 if ($command === 'space') {

@@ -22,7 +22,7 @@ from .graphql import UnraidGraphQL
 from .mcp import MCPClient, MCPError
 from .notify import Notifier
 from .state import State
-from . import appdata_backup, autoupdate, space, summary, updates, userscripts
+from . import appdata_backup, autoupdate, space, summary, updates, userscripts, vmheal
 
 log = logging.getLogger("unraid")
 
@@ -89,6 +89,10 @@ def run_cycle(cfg: Config, mcp: MCPClient, state: State, notifier: Notifier, run
     except Exception:
         log.exception("Container auto-update failed")
         auto = []
+    try:  # also before the checks, so they see a repaired VM
+        auto = auto + vmheal.run(cfg, state, time.time())
+    except Exception:
+        log.exception("VM check failed")
     findings = auto + checks.run()
     try:
         diagnosis = escalate(mcp, state, cfg, findings, gql)

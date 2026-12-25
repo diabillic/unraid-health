@@ -11,7 +11,7 @@ from typing import Any
 
 class State:
     SECTIONS = ("notified", "escalated", "seen", "last_running", "smart", "docker_sizes", "temp_hot", "images", "updates", "downloads_asked",
-                "downloads_summary", "appdata_backup_summary", "space", "autoupdate")
+                "downloads_summary", "appdata_backup_summary", "space", "autoupdate", "vmheal")
 
     def __init__(self, path: str):
         self.path = path
