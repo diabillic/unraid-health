@@ -43,15 +43,20 @@ def state(tmp_path):
     return State(str(tmp_path / "state.json"))
 
 
-def run(result, st, outbox, now=None, **kw):
+def run(result, st, outbox, now=None, removals=None, **kw):
     calls = []
+
+    def why(_cfg, since):
+        if isinstance(removals, Exception):
+            raise removals
+        return removals(since) if callable(removals) else removals or {"configured": False}
 
     def fetch(_cfg):
         calls.append(1)
         if isinstance(result, Exception):
             raise result
         return result
-    space.run(st, cfg(**kw), outbox, now or at(8, 5), fetch)
+    space.run(st, cfg(**kw), outbox, now or at(8, 5), fetch, why)
     return len(calls)
 
 
@@ -115,6 +120,94 @@ def test_backticks_in_names_dont_break_formatting():
 
 def test_item_at_the_top_of_the_share_has_no_folder():
     assert "• `loose.iso` · +1.0 GB, new" in text({"loose.iso": [GB, 1]}, {}).markdown()
+
+
+# --- Why something was removed ---
+
+def reclaimed(path, rule="Unwatched Movies"):
+    return {"app": "Reclaimerr", "why": "cleanup", "path": path, "rule": rule}
+
+
+def upgraded(path, app="Radarr"):
+    return {"app": app, "why": "upgrade", "path": path, "rule": None}
+
+
+def freed(new, old, *records, **kw):
+    why = {"configured": True, "removals": list(records), "failed": [], **kw}
+    return space.build(scan({"x/y": [1, 1], **new}), {"x/y": [1, 1], **old}, at(8, 0, 2), NY, why).markdown()
+
+
+def test_cleanup_names_the_rule():
+    body = freed({}, {"movies/Old (2022)": [27 * GB, 2]}, reclaimed("/data/movies/Old (2022)/old.mkv"))
+    assert "movies: `Old (2022)` · −27.0 GB, removed by Reclaimerr (Unwatched Movies)" in body
+
+
+def test_cleanup_without_a_known_rule():
+    assert freed({}, {"tv/Old": [GB, 9]}, reclaimed("/data/tv/Old", None)).endswith("removed by Reclaimerr")
+
+
+def test_cleanup_of_one_season_keeps_the_file_count():
+    body = freed({"tv/A": [GB, 10]}, {"tv/A": [9 * GB, 20]}, reclaimed("/data/tv/A/Season 01", "Old seasons"))
+    assert "−8.0 GB, 10 fewer files, removed by Reclaimerr (Old seasons)" in body
+
+
+def test_smaller_upgrade():
+    body = freed({"movies/A": [2 * GB, 1]}, {"movies/A": [9 * GB, 1]}, upgraded("/movies/A/a.mkv"))
+    assert body.endswith("movies: `A` · −7.0 GB, replaced by a Radarr upgrade")
+
+
+def test_several_upgrades_in_one_show_are_counted():
+    body = freed({"anime/N": [2 * GB, 9]}, {"anime/N": [9 * GB, 9]},
+                 *[upgraded(f"/anime/N/Season 01/{i}.mkv", "Sonarr Anime") for i in range(3)])
+    assert body.endswith("−7.0 GB, 3 files replaced by Sonarr Anime upgrades")
+
+
+def test_upgrade_and_cleanup_in_one_show():
+    body = freed({"tv/A": [GB, 1]}, {"tv/A": [9 * GB, 3]}, upgraded("/tv/A/S02/1.mkv", "Sonarr"), reclaimed("/data/tv/A/S01", "R"))
+    assert "2 fewer files, removed by Reclaimerr (R), 1 file replaced by a Sonarr upgrade" not in body
+    assert "2 fewer files, removed by Reclaimerr (R), replaced by a Sonarr upgrade" in body
+
+
+def test_neither_reason_stays_plain():
+    body = freed({"tv/B": [GB, 1]}, {"tv/A": [9 * GB, 3], "tv/B": [2 * GB, 1]}, reclaimed("/data/tv/Another A"))
+    assert "`A` · −9.0 GB, removed\n" in body and body.endswith("`B` · −1.0 GB")
+
+
+def test_title_in_another_folder_isnt_matched():
+    assert freed({}, {"4k/A": [GB, 1]}, upgraded("/movies/A/a.mkv")).endswith("removed")
+
+
+def test_reasons_arent_put_on_added_items():
+    assert "+4.0 GB\n" in freed({"movies/A": [9 * GB, 1]}, {"movies/A": [5 * GB, 1]}, upgraded("/movies/A/a.mkv")) + "\n"
+
+
+def test_smaller_changes_say_how_many_had_a_reason():
+    old = {f"tv/S{i:02}": [(i + 1) * GB, 1] for i in range(14)}
+    body = freed({}, old, reclaimed("/data/tv/S00", None), upgraded("/tv/S01/a.mkv", "Sonarr"), upgraded("/tv/S02/a.mkv", "Sonarr"))
+    assert body.endswith("4 smaller changes · −10.0 GB (1 by Reclaimerr, 2 by upgrades)")
+
+
+def test_unreadable_app_is_said_only_when_something_was_freed():
+    said = "Couldn't read Radarr 4K. Their removals aren't marked."
+    assert said in freed({}, {"4k/A": [GB, 1]}, failed=["Radarr 4K"])
+    assert said not in freed({"4k/A": [GB, 1]}, {}, failed=["Radarr 4K"])
+
+
+def test_reasons_are_asked_for_since_the_last_list(tmp_path):
+    st, out, asked = started(tmp_path, {"tv/A": [GB, 1], "tv/B": [GB, 1]}), Outbox(), []
+
+    def removals(since):
+        asked.append(since)
+        return {"configured": True, "removals": [reclaimed("/data/tv/A", "R")], "failed": []}
+    run(scan({"tv/B": [GB, 1]}), st, out, removals=removals)
+    assert asked == [at(8, 1, 2)] and "removed by Reclaimerr (R)" in out.sent[0].markdown()
+
+
+def test_report_still_goes_out_when_reasons_cant_be_read(tmp_path):
+    st, out = started(tmp_path, {"tv/A": [GB, 1], "tv/B": [GB, 1]}), Outbox()
+    run(scan({"tv/B": [GB, 1]}), st, out, removals=userscripts.ReportError("ssh exit 1"))
+    assert "`A` · −1.0 GB, removed" in out.sent[0].markdown() and "Couldn't check what removed these." in out.sent[0].markdown()
+    assert st["space"]["items"] == {"tv/B": [GB, 1]}
 
 
 # --- When it goes out ---
@@ -204,6 +297,12 @@ def test_fetch_runs_the_space_command_with_the_long_timeout():
     with mock.patch.object(userscripts, "ensure_ssh"), mock.patch.object(userscripts, "run_remote", return_value={}) as r:
         space.fetch(cfg())
     assert r.call_args.args[3] == ["space"] and r.call_args.args[4] == 600
+
+
+def test_removals_are_asked_for_in_whole_seconds():
+    with mock.patch.object(userscripts, "ensure_ssh"), mock.patch.object(userscripts, "run_remote", return_value={}) as r:
+        space.fetch_removals(cfg(), 1798000000.7)
+    assert r.call_args.args[3] == ["removals", "1798000000"]
 
 
 @pytest.mark.parametrize("hour", ["24", "-2"])

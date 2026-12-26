@@ -14,6 +14,8 @@
 #   VM_HEAL   optional: VMs to check and repair, one per line (README "VM repair"). Unset keeps what's
 #             configured; empty ("") turns it off.
 #   SPACE_EXCLUDE  optional, with SPACE_DIR: top-level folders to leave out, one per line
+#   REMOVALS  optional: databases that say why files were removed, one "<name>=<path>" per line (README
+#             "Space changes"). Unset keeps what's configured; empty ("") turns it off.
 # Unraid's /root/.ssh links to /boot/config/ssh/root, and the reporter lives on the flash drive, so both
 # survive reboots.
 set -euo pipefail
@@ -36,6 +38,9 @@ if [ -n "${AUTO_UPDATE+set}" ]; then
 fi
 if [ -n "${VM_HEAL+set}" ]; then
   printf '%s\n' "$VM_HEAL" | u "cat > $(dirname $dest)/vm-heal.conf"
+fi
+if [ -n "${REMOVALS+set}" ]; then
+  printf '%s\n' "$REMOVALS" | u "cat > $(dirname $dest)/removals.conf"
 fi
 if [ -n "${SPACE_DIR+set}" ]; then
   conf="$(dirname $dest)/space.conf"

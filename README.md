@@ -194,13 +194,15 @@ the current list):
 A daily message shows what was added to or removed from one share, and the space that used or freed:
 
 ```
-💾 Data share: +48.2 GB since Dec 2, 8:00 AM
+💾 Data share: +16.3 GB since Dec 2, 8:00 AM
 51.0 TB free
 Added: 61.4 GB
 • movies: `Some Movie (2026)` · +28.1 GB, new
 • tv: `Some Show` · +14.6 GB, 6 more files
-Freed: 13.2 GB
+Freed: 45.1 GB
+• movies: `Old Movie (2012)` · −26.8 GB, removed by Reclaimerr (Unwatched Movies)
 • tv: `Old Show` · −13.2 GB, removed
+• movies: `Other Movie (2024)` · −5.1 GB, replaced by a Radarr upgrade
 ```
 
 At `SPACE_REPORT_HOUR` (8, local time; -1 = off) the agent asks the reporter for a size per item inside
@@ -212,6 +214,22 @@ shows as one item removed and one added, and a file added and deleted between tw
 If the share is missing or empty, or any of it can't be read, nothing is compared: after 30 minutes the
 message says it couldn't be read, and the next report covers that day too. The same goes for a message
 that couldn't be sent.
+
+**Why something was removed:** freed items say when a [Reclaimerr](https://github.com/jessielw/Reclaimerr)
+cleanup deleted them, with the rule that matched, or when Radarr or Sonarr replaced files with an upgrade.
+Anything else stays a plain "removed". List the apps' SQLite databases in
+`/boot/config/unraid-agent/removals.conf` on Unraid, one `<name>=<path>` per line; no file means off:
+
+```
+Reclaimerr=/mnt/cache/appdata/reclaimerr/database/reclaimerr.db
+Radarr=/mnt/cache/appdata/radarr/radarr.db
+Sonarr=/mnt/cache/appdata/sonarr/sonarr.db
+```
+
+They are opened read-only by the reporter's `removals` command. Use the path on the pool or disk that the
+container really uses: SQLite's locks don't carry over between `/mnt/user` and the disk behind it, unless the
+share is exclusive. If a database can't be read, the report still goes out and says so. The installer
+writes the file from `REMOVALS`.
 
 The share and the top-level folders to leave out are set on Unraid in
 `/boot/config/unraid-agent/space.conf` (the agent can't choose them; without the file the report is off):

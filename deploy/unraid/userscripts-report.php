@@ -17,6 +17,10 @@
 // "exclude=<top-level folder>" lines. It gives the size on disk and file count of each item inside each
 // top-level folder. A scan that couldn't read something is an error, never a smaller total.
 //
+// "removals <time>" says which files Reclaimerr or a Radarr/Sonarr upgrade deleted since then, from the apps' own
+// SQLite databases listed in REMOVALS_CONF as "<name>=<path>", opened read-only. Give the path on the disk or pool
+// the container uses: SQLite's locks don't carry over between /mnt/user and the disk behind it.
+//
 // Appdata Backup (appdata.backup plugin) status, config metadata, cron schedule and latest run log are
 // included read-only in the default report when the plugin directory is present.
 
@@ -29,6 +33,7 @@ const MAX_AB_WARNINGS = 50;
 const AB_TAIL_LINES = 25;
 const DOWNLOADS_CONF = '/boot/config/unraid-agent/downloads.conf';
 const SPACE_CONF = '/boot/config/unraid-agent/space.conf';
+const REMOVALS_CONF = '/boot/config/unraid-agent/removals.conf';
 const UPDATE_CONF = '/boot/config/unraid-agent/auto-update.conf';  // container names, one per line
 const UPDATE_LOCK = '/var/run/unraid-agent-update.lock';
 const PULL_ATTEMPTS = 3;
@@ -292,6 +297,49 @@ function space(): array {
     $out['items'] = [];
   }
   $out['items'] = (object)$out['items'];
+  return $out;
+}
+
+// Reclaimerr's event names no rule, so the rule comes from the candidate's latest scheduling before it.
+const CLEANUPS = <<<'SQL'
+  SELECT 'cleanup' AS why, json_extract(d.payload, '$.path') AS path,
+    (SELECT group_concat(r.name, ', ') FROM reclaim_rules r WHERE r.id IN (SELECT value FROM json_each((
+      SELECT json_extract(s.payload, '$.candidate.matched_rule_ids') FROM lifecycle_events s
+      WHERE s.event_type = 'candidate.scheduled' AND s.id < d.id
+        AND json_extract(s.payload, '$.candidate.media_type') = json_extract(d.payload, '$.media_type')
+        AND json_extract(s.payload, '$.candidate.tmdb_id') = json_extract(d.payload, '$.tmdb_id')
+      ORDER BY s.id DESC LIMIT 1)))) AS rule
+  FROM lifecycle_events d WHERE d.event_type = 'candidate.deleted' AND d.occurred_at >= :since ORDER BY d.id
+  SQL;
+const UPGRADES = <<<'SQL'
+  SELECT 'upgrade' AS why, SourceTitle AS path, NULL AS rule
+  FROM History WHERE Date >= :since AND json_extract(Data, '$.reason') = 'Upgrade' ORDER BY Id
+  SQL;
+
+function removals(int $since): array {
+  $out = ['configured' => false, 'removals' => [], 'failed' => []];
+  foreach (@file(REMOVALS_CONF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $l) {
+    $l = trim($l);
+    if ($l === '' || $l[0] === '#') continue;
+    [$app, $path] = array_map('trim', explode('=', $l, 2) + [1 => '']);
+    $out['configured'] = true;
+    try {
+      if (!is_file($path)) throw new RuntimeException('no such database');
+      $db = new SQLite3($path, SQLITE3_OPEN_READONLY);
+      $db->enableExceptions(true);
+      $db->busyTimeout(5000);
+      $cleaner = $db->querySingle("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lifecycle_events'");
+      $q = $db->prepare($cleaner ? CLEANUPS : UPGRADES);
+      $q->bindValue(':since', gmdate('Y-m-d H:i:s', $since));  // the apps store UTC in this form
+      $rows = $q->execute();
+      $found = [];
+      while ($row = $rows->fetchArray(SQLITE3_ASSOC)) $found[] = ['app' => $app] + $row;
+      $db->close();
+      array_push($out['removals'], ...$found);
+    } catch (Exception $ex) {
+      $out['failed'][] = $app;
+    }
+  }
   return $out;
 }
 
@@ -788,7 +836,7 @@ function heal_vms(): array {
   return $out;
 }
 
-// The agent's command: "report" (default), "space", "update-containers", "heal-vms", or "delete <base64url of {"root": ..., "path": ...}>".
+// The agent's command: "report" (default), "space", "removals <unix time>", "update-containers", "heal-vms", or "delete <base64url of {"root": ..., "path": ...}>".
 $command = trim((string)getenv('SSH_ORIGINAL_COMMAND'));
 if (preg_match('/^delete ([A-Za-z0-9_-]+={0,2})$/', $command, $m)) {
   $args = json_decode((string)base64_decode(strtr($m[1], '-_', '+/'), true), true);
@@ -810,6 +858,10 @@ if ($command === 'heal-vms') {
 }
 if ($command === 'space') {
   echo json_encode(space(), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
+  exit;
+}
+if (preg_match('/^removals (\d{1,10})$/', $command, $m)) {
+  echo json_encode(removals((int)$m[1]), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
   exit;
 }
 if ($command !== '' && $command !== 'report') {
