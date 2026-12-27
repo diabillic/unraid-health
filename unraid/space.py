@@ -44,12 +44,14 @@ class Reason:
     rules: list[str] = field(default_factory=list)
     upgrades: Counter = field(default_factory=Counter)  # app -> files replaced
 
-    def __str__(self) -> str:
+    def text(self, fewer: bool) -> str:
+        """fewer: the item lost files, which an upgrade alone doesn't explain."""
+        one = "1 file replaced" if fewer else "replaced"
         parts = []
         if self.cleanup:
             parts.append(f"removed by {self.cleanup}" + (f" ({', '.join(self.rules)})" if self.rules else ""))
         for app, n in self.upgrades.items():
-            parts.append(f"replaced by a {app} upgrade" if n == 1 else f"{n} files replaced by {app} upgrades")
+            parts.append(f"{one} by a {app} upgrade" if n == 1 else f"{n} files replaced by {app} upgrades")
         return ", ".join(parts)
 
 
@@ -78,15 +80,16 @@ def changes(old: dict, new: dict) -> list[Change]:
     return sorted(out, key=lambda c: (-abs(c.bytes), c.path))
 
 
-def reasons(records: list[dict], items: set[str]) -> dict[str, Reason]:
+def reasons(records: list[dict], freed: list[Change]) -> dict[str, Reason]:
     """The reason for each item. Every app sees the share at its own mount point, so a file belongs to the
     item whose "folder/name" appears in its path."""
+    items = {c.path: c for c in freed}
     out: dict[str, Reason] = {}
     for rec in records:
         parts = [p for p in str(rec.get("path") or "").split("/") if p]
         item = next((k for k in map("/".join, zip(parts, parts[1:])) if k in items), None)
-        if item is None:
-            continue
+        if item is None or (rec.get("why") == "upgrade" and items[item].note == "removed"):
+            continue  # an upgrade leaves the new file, so it isn't why a whole item is gone
         reason, app = out.setdefault(item, Reason()), str(rec.get("app") or "")
         if rec.get("why") == "upgrade":
             reason.upgrades[app] += 1
@@ -110,7 +113,7 @@ def _line(c: Change, reason: Reason | None = None) -> str:
     elif c.files and not c.note:
         n = abs(c.files)
         line += f", {n} {'more' if c.files > 0 else 'fewer'} file{'' if n == 1 else 's'}"
-    return f"{line}, {reason}" if reason else line
+    return f"{line}, {reason.text(c.files < 0)}" if reason else line
 
 
 def _section(heading: str, group: list[Change], why: dict[str, Reason], note: str = "") -> Section:
@@ -149,7 +152,7 @@ def build(scan: dict, before: dict, taken: float, tz: Any, removals: dict | None
         note = "Couldn't check what removed these." if removals.get("error") else ""
         if removals.get("failed"):
             note = f"Couldn't read {', '.join(removals['failed'])}. Their removals aren't marked."
-        sections.append(_section("Freed", freed, reasons(removals.get("removals") or [], {c.path for c in freed}), note))
+        sections.append(_section("Freed", freed, reasons(removals.get("removals") or [], freed), note))
     return Message(f"{_title(scan)}: {_signed(sum(c.bytes for c in found))} {since}", "info", sections, AUTHOR)
 
 

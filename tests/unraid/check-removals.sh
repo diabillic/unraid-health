@@ -10,7 +10,7 @@ run() { SSH_ORIGINAL_COMMAND="${1:-removals 1798000000}" php $T/r.php; }  # 2026
 fail=0
 expect() { if [[ "$(run "${3:-}")" =~ $2 ]]; then echo "ok   $1"; else echo "FAIL $1: $(run "${3:-}" | head -c 400)"; fail=1; fi; }
 refuse() { if [[ "$(run)" =~ $2 ]]; then echo "FAIL $1"; fail=1; else echo "ok   $1"; fi; }
-expect "no conf"               '^\{"configured":false,"removals":\[\],"failed":\[\]\}$'
+expect "no conf"               '^\{"removals":\[\],"failed":\[\]\}$'
 sqlite3 $T/radarr.db <<'S'
 CREATE TABLE History (Id INTEGER PRIMARY KEY, SourceTitle TEXT, Date TEXT, Data TEXT);
 INSERT INTO History VALUES (1, '/movies/Before/a.mkv', '2026-12-23 04:26:39.9Z', '{"reason":"Upgrade"}'),

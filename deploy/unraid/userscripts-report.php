@@ -317,12 +317,11 @@ const UPGRADES = <<<'SQL'
   SQL;
 
 function removals(int $since): array {
-  $out = ['configured' => false, 'removals' => [], 'failed' => []];
+  $out = ['removals' => [], 'failed' => []];
   foreach (@file(REMOVALS_CONF, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $l) {
     $l = trim($l);
     if ($l === '' || $l[0] === '#') continue;
     [$app, $path] = array_map('trim', explode('=', $l, 2) + [1 => '']);
-    $out['configured'] = true;
     try {
       if (!is_file($path)) throw new RuntimeException('no such database');
       $db = new SQLite3($path, SQLITE3_OPEN_READONLY);

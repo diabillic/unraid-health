@@ -49,7 +49,7 @@ def run(result, st, outbox, now=None, removals=None, **kw):
     def why(_cfg, since):
         if isinstance(removals, Exception):
             raise removals
-        return removals(since) if callable(removals) else removals or {"configured": False}
+        return removals(since) if callable(removals) else removals or {}
 
     def fetch(_cfg):
         calls.append(1)
@@ -133,7 +133,7 @@ def upgraded(path, app="Radarr"):
 
 
 def freed(new, old, *records, **kw):
-    why = {"configured": True, "removals": list(records), "failed": [], **kw}
+    why = {"removals": list(records), "failed": [], **kw}
     return space.build(scan({"x/y": [1, 1], **new}), {"x/y": [1, 1], **old}, at(8, 0, 2), NY, why).markdown()
 
 
@@ -164,8 +164,18 @@ def test_several_upgrades_in_one_show_are_counted():
 
 def test_upgrade_and_cleanup_in_one_show():
     body = freed({"tv/A": [GB, 1]}, {"tv/A": [9 * GB, 3]}, upgraded("/tv/A/S02/1.mkv", "Sonarr"), reclaimed("/data/tv/A/S01", "R"))
-    assert "2 fewer files, removed by Reclaimerr (R), 1 file replaced by a Sonarr upgrade" not in body
-    assert "2 fewer files, removed by Reclaimerr (R), replaced by a Sonarr upgrade" in body
+    assert "2 fewer files, removed by Reclaimerr (R), 1 file replaced by a Sonarr upgrade" in body
+
+
+def test_upgrade_isnt_why_a_whole_item_is_gone():
+    old, up = {"movies/A": [9 * GB, 2]}, upgraded("/movies/A/a.mkv")
+    assert freed({}, old, up).endswith("−9.0 GB, removed")
+    assert freed({}, old, up, reclaimed("/data/movies/A/a.mkv", "R")).endswith("−9.0 GB, removed by Reclaimerr (R)")
+
+
+def test_upgrade_isnt_the_only_reason_when_files_are_gone():
+    body = freed({"tv/A": [9 * GB, 10]}, {"tv/A": [60 * GB, 20]}, upgraded("/tv/A/S01/1.mkv", "Sonarr"))
+    assert body.endswith("−51.0 GB, 10 fewer files, 1 file replaced by a Sonarr upgrade")
 
 
 def test_neither_reason_stays_plain():
@@ -182,9 +192,10 @@ def test_reasons_arent_put_on_added_items():
 
 
 def test_smaller_changes_say_how_many_had_a_reason():
-    old = {f"tv/S{i:02}": [(i + 1) * GB, 1] for i in range(14)}
-    body = freed({}, old, reclaimed("/data/tv/S00", None), upgraded("/tv/S01/a.mkv", "Sonarr"), upgraded("/tv/S02/a.mkv", "Sonarr"))
-    assert body.endswith("4 smaller changes · −10.0 GB (1 by Reclaimerr, 2 by upgrades)")
+    old = {f"tv/S{i:02}": [(i + 2) * GB, 1] for i in range(14)}
+    body = freed({"tv/S01": [GB, 1], "tv/S02": [GB, 1]}, old, reclaimed("/data/tv/S00", None),
+                 *[upgraded(f"/tv/S0{i}/a.mkv", "Sonarr") for i in (1, 2, 3)])  # S03 is gone, so not by its upgrade
+    assert body.endswith("4 smaller changes · −12.0 GB (1 by Reclaimerr, 2 by upgrades)")
 
 
 def test_unreadable_app_is_said_only_when_something_was_freed():
@@ -198,7 +209,7 @@ def test_reasons_are_asked_for_since_the_last_list(tmp_path):
 
     def removals(since):
         asked.append(since)
-        return {"configured": True, "removals": [reclaimed("/data/tv/A", "R")], "failed": []}
+        return {"removals": [reclaimed("/data/tv/A", "R")], "failed": []}
     run(scan({"tv/B": [GB, 1]}), st, out, removals=removals)
     assert asked == [at(8, 1, 2)] and "removed by Reclaimerr (R)" in out.sent[0].markdown()
 
